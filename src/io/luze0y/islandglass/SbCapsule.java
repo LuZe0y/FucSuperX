@@ -107,7 +107,7 @@ final class SbCapsule {
     private static final String ACTION_DDS = "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED";
     private static final int CT = 2;
     private static final int TONE_DARK = 0x1C1C20, TONE_LIGHT = 0xF4F4F7;
-    private static final int GREEN = 0xFF34C759, AMBER = 0xFFFFB800, RED = 0xFFFF3B30;
+    private static final int GREEN = 0xFF34C759, AMBER = 0xFFFFB800, RED = 0xFFFF3B30, GOLD = 0xFFFFC83D;
     private static final int NET_NONE = 0, NET_WIFI = 1, NET_CELL = 2;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final boolean DEBUG = false;
@@ -1519,7 +1519,8 @@ final class SbCapsule {
                     pFill.setColor(colorful ? GREEN : fg);
                     boltPath(bx, by, boltW, boltH);
                     c.drawPath(path, pFill);
-                    if (quick) {
+                    if (quick) { // 快充第二个闪电：金色
+                        pFill.setColor(GOLD);
                         boltPath(bx2, by, boltW, boltH);
                         c.drawPath(path, pFill);
                     }
