@@ -90,6 +90,7 @@ import io.github.libxposed.api.XposedModule;
  *   sb_capsule_color 电量着色（充电绿 / 省电黄 / 低电红）           sb_capsule_text 文字大小倍数
  *   sb_capsule_h 玻璃长胶囊大小（高度）dp，中心对齐原子岛（不影响内容）   sb_capsule_ring 圆环高度 dp（最大 35）
  *   sb_capsule_style 圆环样式：1 圆环（底部信号点）/ 2 三层环 / 3 双侧点
+ *   sb_capsule_ring_w 电量环粗细倍数   sb_capsule_dot_w 信号点（三层环为信号环）粗细倍数（0.5~1.6）
  *   sb_capsule_tone auto / dark / light   sb_capsule_tint 底色浓度   sb_capsule_blur 模糊半径   sb_capsule_sat 饱和度
  *   sb_capsule_alpha 整体不透明度   sb_capsule_refr / _refr_r 折射强度 / 范围   sb_capsule_light / _light_w 边缘高光强度 / 宽度
  */
@@ -117,7 +118,7 @@ final class SbCapsule {
     private volatile int style = 1; // 圆环样式：1 圆环 / 2 三层环 / 3 双侧点
     /** 内容（文字与圆环）区域高度 dp：固定，文字字号按它计算，与玻璃高度无关。 */
     private static final float CONTENT_DP = 40f;
-    private volatile float hDp = 32, ringDp = 32, textK = 1f;
+    private volatile float hDp = 32, ringDp = 32, textK = 1f, ringWK = 1f, dotK = 1f;
     private volatile float tint = 0f, blur = 0f, sat = 20f, alpha = 1f, refr = 300f, refrR = 24f,
             light = 0.5f, lightW = 2f;
 
@@ -270,7 +271,9 @@ final class SbCapsule {
         hDp = num("sb_capsule_h", 32f, 20f, 48f);
         ringDp = num("sb_capsule_ring", 32f, 16f, 35f);
         textK = num("sb_capsule_text", 1f, 0.6f, 1.4f);
-        tint = num("sb_capsule_tint", 0f, 0f, 1f);
+        ringWK = num("sb_capsule_ring_w", 1f, 0.5f, 1.6f);
+        dotK = num("sb_capsule_dot_w", 1f, 0.5f, 1.6f);
+        tint =num("sb_capsule_tint", 0f, 0f, 1f);
         blur = num("sb_capsule_blur", 0f, 0f, 0.3f);
         sat = num("sb_capsule_sat", 20f, 0f, 60f);
         alpha = num("sb_capsule_alpha", 1f, 0f, 1f);
@@ -744,7 +747,7 @@ final class SbCapsule {
         private int wifi2 = -1; // 副 Wi-Fi 信号格数，没有副 Wi-Fi 时为 -1
 
         // 几何（本视图坐标）。左侧文字区自然宽度 Lw（含内边距与到圆环的间距），圆环区宽度 Rw（不缩放）
-        private float H, padL, leftW, gapL, sw, r, ringPadL, ringPadR, Lw, Rw, capTime, capSmall, capNum;
+        private float H, padL, leftW, gapL, sw, sd, r,ringPadL, ringPadR, Lw, Rw, capTime, capSmall, capNum;
         float visW;            // 实际宽度 = Rw + Lw（始终按自然宽度，不缩放）
 
         /** 第一个可见内容（文字，没有文字时为圆环）左端 x（本视图坐标）：原子岛挤压时贴着它推。 */
@@ -822,6 +825,10 @@ final class SbCapsule {
         private final ConnectivityManager.NetworkCallback wifiCb = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
+                if (!isWifi(nc)) {
+                    if (wifiNets.remove(n) != null) updateWifi2();
+                    return;
+                }
                 Integer old = wifiNets.get(n);
                 int a = old == null ? 3 : old;
                 if (nc.getTransportInfo() instanceof WifiInfo) {
@@ -838,6 +845,14 @@ final class SbCapsule {
                 updateWifi2();
             }
         };
+
+        /** 是否为 Wi-Fi 网络：标准 TRANSPORT_WIFI，或 vivo 双 WLAN 的 EXTWIFI（传输类型私有，但 TransportInfo 同样是 WifiInfo）。 */
+        private static boolean isWifi(NetworkCapabilities nc) {
+            if (nc == null) return false;
+            if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return true;
+            if (nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false;
+            return nc.getTransportInfo() instanceof WifiInfo;
+        }
 
         private void updateWifi2() {
             int w = -1;
@@ -1001,13 +1016,15 @@ final class SbCapsule {
             requestLayout();
         }
 
-        /** 双 WLAN 的第二个网络可能没有默认能力（如受限），先去掉默认能力再按 Wi-Fi 监听，失败则用默认请求。 */
+        /**
+         * vivo 双 WLAN 的第二个网络（wlan1）传输类型是厂商私有的 EXTWIFI 而不是 TRANSPORT_WIFI，
+         * 按 Wi-Fi 传输监听收不到它。这里不限传输类型监听全部网络，再用 {@link #isWifi} 过滤；失败则退回按 Wi-Fi 监听。
+         */
         private void registerWifi(Context c) {
             ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
             if (cm == null) return;
             try {
-                android.net.NetworkRequest req = new android.net.NetworkRequest.Builder().clearCapabilities()
-                        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build();
+                android.net.NetworkRequest req = new android.net.NetworkRequest.Builder().clearCapabilities().build();
                 cm.registerNetworkCallback(req, wifiCb, MAIN);
                 return;
             } catch (Throwable t) {
@@ -1068,7 +1085,7 @@ final class SbCapsule {
         private void onCaps(NetworkCapabilities nc) {
             int n = NET_NONE;
             if (nc != null) {
-                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                if (isWifi(nc)) {
                     n = NET_WIFI;
                     int rssi = Integer.MIN_VALUE;
                     if (nc.getTransportInfo() instanceof WifiInfo) rssi = ((WifiInfo) nc.getTransportInfo()).getRssi();
@@ -1230,7 +1247,8 @@ final class SbCapsule {
             // 左侧其他图标 / 原子岛、文字、圆环之间几乎紧挨
             padL = empty ? 0 : H * 0.1f;
             gapL = empty ? 0 : H * 0.06f;
-            sw = D * 0.068f;
+            sw = D * 0.068f * ringWK; // 电量环线宽
+            sd = D * 0.068f * dotK;   // 信号点 / 信号环的基准粗细
             // 数字压在圆环顶上：数字上沿不超出内容区
             r = Math.min(D / 2f - sw / 2f, H / 2f - capNum * 0.56f);
             ringPadR = H * 0.12f; // 圆环右边的留白
@@ -1376,7 +1394,7 @@ final class SbCapsule {
                 }
                 return;
             }
-            float ssw = sw * 0.85f, gap = sw * 0.35f;
+            float ssw = sd * 0.85f, gap = D * 0.068f * 0.35f;
             float r1 = r - sw / 2f - gap - ssw / 2f, r2 = r1 - ssw - gap;
             pStroke.setStrokeWidth(ssw);
             for (int i = 0; i < Math.min(2, sims.size()); i++) {
@@ -1396,11 +1414,12 @@ final class SbCapsule {
 
         /**
          * 样式 3：电量圆环只在顶部为电量数字留缺口；两组信号点排成左右对称的括号形（左卡 1、右卡 2）。
-         * 双 Wi-Fi 时两个图标整体居中；飞行模式 + Wi-Fi 对角对称；飞行模式 + 双 Wi-Fi 三角排列。尺寸见 docs/design/ring_style3_t4。
+         * 双 Wi-Fi 时副 Wi-Fi 在主 Wi-Fi 正下方、大小为主图标 1/3，两者整体竖直居中；飞行模式 + Wi-Fi 对角对称
+         * （有副 Wi-Fi 时同样挂在主图标下方）。尺寸见 docs/design/ring_style3_t4。
          */
         private void drawRing3(Canvas c, int track) {
             float cx = ringCx(), cy = H / 2f, D = 2f * r + sw;
-            float g = deg((numGroupW() / 2f + sw * 1.2f) / r);
+            float g = arcGap();
             float s = 270f + g, e = 630f - g;
             oval.set(cx - r, cy - r, cx + r, cy + r);
             pStroke.setStrokeWidth(sw);
@@ -1411,25 +1430,20 @@ final class SbCapsule {
             boolean two = dualWifi();
             float a3 = D * 0.3125f;
             if (net == NET_WIFI) {
-                float ox = 0f, oy = 0f, ms = a3;
-                if (airplane && two) {
-                    oy = -0.095f;
-                    ms = D * 0.27f;
-                } else if (airplane) {
-                    ox = 0.108f;
-                    oy = -0.108f;
-                } else if (two) {
-                    ox = 0.025f;
-                    oy = -0.018f;
+                // 副 Wi-Fi 在主 Wi-Fi 正下方，大小为主图标的 1/2（wifiAt 图标高度 = size，中心在 iy）。
+                // 主图标保持单 Wi-Fi 时的位置（圆心），副图标往下挂，避开顶部电量数字
+                float ms = a3, ss = ms / 2f, gap = ms * 0.11f;
+                float mx = cx, my = cy;
+                if (airplane) { // 飞行模式 + Wi-Fi：主图标右上、飞机左下，对角对称
+                    mx = cx + D * 0.108f;
+                    my = cy - D * 0.108f;
                 }
-                wifiAt(c, cx + ox * D, cy + oy * D, ms, 0.2f, wifiArcs, track);
-                if (two) {
-                    if (airplane) wifiAt(c, cx + D * 0.15f, cy + D * 0.13f, D * 0.165f, 0.2f, wifi2, track);
-                    else wifiAt(c, cx - D * 0.163f, cy + D * 0.095f, D * 0.1234f, 0.2f, wifi2, track);
-                }
+                wifiAt(c, mx, my, ms, 0.2f, wifiArcs, track);
+                if (two) wifiAt(c, mx, my + ms / 2f + gap + ss / 2f, ss, 0.2f, wifi2, track);
                 if (airplane) {
-                    float ps = (two ? 0.21f : 0.25f) * D;
-                    float px = cx + (two ? -0.15f : -0.108f) * D, py = cy + (two ? 0.13f : 0.108f) * D;
+                    float ps = 0.25f * D;
+                    // 有副 Wi-Fi 时飞机再往左让一点，避免和副图标左端相碰
+                    float px = cx - (two ? 0.135f : 0.108f) * D, py = cy + 0.108f * D;
                     fillPlane(c, px - ps / 2f, py - ps / 2f, ps, ps);
                 }
             } else if (net == NET_CELL) {
@@ -1441,7 +1455,7 @@ final class SbCapsule {
             } // Wi-Fi 与移动数据都没有连接：留空
             if (airplane) return; // 飞行模式不画信号点
 
-            float dot = sw * 1.31f, da = D * 0.456f, de = D * 0.1125f;
+            float dot = sd * 1.31f, da =D * 0.456f, de = D * 0.1125f;
             float[] ang = {34.5f, 11.5f, -11.5f, -34.5f}; // 自下而上 1→4 格
             for (int i = 0; i < Math.min(2, sims.size()); i++) {
                 Sim m = sims.get(i);
@@ -1486,7 +1500,10 @@ final class SbCapsule {
             pType.setTextScaleX(1f);
         }
 
-        /** 电量数字 + 充电闪电，字形竖直中心在 numCy；先在字形周围抠出空隙（压在圆环上时环线断开）。 */
+        /**
+         * 电量数字 + 充电闪电，字形竖直中心在 numCy。圆环在数字两侧的缺口由 {@link #arcGap} 留出（环端为圆头），
+         * 这里不再用 CLEAR 抠字形外轮廓——那样环端会被切成字形的形状，不圆滑。
+         */
         private void drawNumber(Canvas c, float cx, float numCy) {
             String num = level < 0 ? "" : String.valueOf(level);
             if (!num.isEmpty()) {
@@ -1495,21 +1512,7 @@ final class SbCapsule {
                 float boltsW = !charging ? 0 : quick ? boltW * 1.55f : boltW;
                 float groupW = numW + (charging ? boltGap + boltsW : 0);
                 float x = cx - groupW / 2f, base = numCy + capNum / 2f;
-                float halo = sw * 1.5f;
                 float bx = x + numW + boltGap, by = numCy - boltH / 2f, bx2 = bx + boltW * 0.55f;
-                pClear.setStrokeWidth(halo * 2f);
-                pClear.setTextSize(pNum.getTextSize());
-                pClear.setTypeface(pNum.getTypeface());
-                pClear.setTextAlign(Paint.Align.LEFT);
-                c.drawText(num, x, base, pClear);
-                if (charging) {
-                    boltPath(bx, by, boltW, boltH);
-                    c.drawPath(path, pClear);
-                    if (quick) {
-                        boltPath(bx2, by, boltW, boltH);
-                        c.drawPath(path, pClear);
-                    }
-                }
                 pNum.setColor(fg);
                 c.drawText(num, x, base, pNum);
                 if (charging) {
@@ -1540,9 +1543,9 @@ final class SbCapsule {
 
             // 底部：信号点，每张卡一排，压在圆环底部的缺口里
             int rows = airplane ? 0 : sims.size();
-            float dot = sw * 1.0f, step = dot * 1.8f, rowD = dot * 1.05f;
-            // 信号点上移：最下面一排的下沿与圆环外沿齐平，不再伸出圆环
-            float dotY = cy + r - sw * (rows == 2 ? 1.05f : 0.5f);
+            float dot = sd, step = dot * 1.8f, rowD = dot * 1.05f;
+            // 信号点上移：两排时最下面一排的下沿与圆环外沿齐平；一排时下沿落在圆环中线
+            float dotY = rows == 2 ? cy + r + sw / 2f - rowD - dot / 2f : cy + r - dot / 2f;
             // 飞行模式：连着 Wi-Fi 时飞机放在信号点位置、环内照常画 Wi-Fi；没有 Wi-Fi 时飞机放进环中心
             float rin = r - sw * 1.3f;
             boolean planeBottom = airplane && net == NET_WIFI;
@@ -1550,13 +1553,11 @@ final class SbCapsule {
             float gb = planeBottom ? deg((plane * 0.5f + sw * 0.9f) / r)
                     : rows == 0 ? 20f : deg((1.5f * step + dot / 2f + sw * 1.3f) / r);
 
-            // 外圈：整圈（除底部缺口）表示电量
-            float s = 90f + gb, e = 450f - gb, total = e - s;
-            float litEnd = level <= 0 ? s : s + total * Math.min(1f, level / 100f);
+            // 外圈：整圈（除底部缺口、顶部电量数字缺口）表示电量
+            float s = 90f + gb, e = 450f - gb;
             oval.set(cx - r, cy - r, cx + r, cy + r);
             pStroke.setStrokeWidth(sw);
-            arc(c, s, e, track);
-            arc(c, s, litEnd, lit);
+            gapArc(c, s, e, 270f, arcGap(), level <= 0 ? 0f : Math.min(1f, level / 100f), track, lit);
 
             drawNumber(c, cx, cy - r);
 
@@ -1615,6 +1616,31 @@ final class SbCapsule {
             if (to - from < 0.5f) return;
             pStroke.setColor(color);
             c.drawArc(oval, from, to - from, false, pStroke);
+        }
+
+        /**
+         * 顶部电量数字两侧给圆环留的半缺口角度（度）：数字半宽 + 1.2 倍线宽，圆头伸出半个线宽后仍留约 0.7 倍线宽空隙。
+         * 没有电量数字时为 0（不留缺口）。
+         */
+        private float arcGap() {
+            if (level < 0) return 0f;
+            return deg((numGroupW() / 2f + sw * 1.2f) / r);
+        }
+
+        /**
+         * 在 [s, e] 上画圆环，并在 mid ± half 处断开（两端都是圆头）。电量按可见长度换算，
+         * 点亮部分从 s 起，越过缺口后接着在另一段继续。
+         */
+        private void gapArc(Canvas c, float s, float e, float mid, float half, float frac, int track, int lit) {
+            boolean gap = half > 0f && mid - half > s && mid + half < e;
+            float vis = gap ? (e - s) - 2f * half : e - s;
+            float p = s + vis * frac;
+            if (gap && p > mid - half) p += 2f * half;
+            float[][] segs = gap ? new float[][]{{s, mid - half}, {mid + half, e}} : new float[][]{{s, e}};
+            for (float[] g : segs) {
+                arc(c, g[0], g[1], track);
+                if (frac > 0f) arc(c, g[0], Math.min(g[1], p), lit);
+            }
         }
 
         private void boltPath(float x, float y, float w, float h) {

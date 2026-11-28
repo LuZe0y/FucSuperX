@@ -375,6 +375,8 @@ public class SettingsActivity extends Activity {
                 "persist.land.sb_capsule_style", "1", new String[]{"1", "2", "3"}, new String[]{"圆环", "三层环", "双侧点"});
         c.slider("文字大小", "倍数", "persist.land.sb_capsule_text", "1", 0.6f, 1.4f, 0.05f, false, 2);
         c.slider("圆环高度", "单位 dp，最大 35；电量数字与信号点跟着缩放", "persist.land.sb_capsule_ring", "32", 16f, 35f, 1f, false, 0);
+        c.slider("圆环粗细", "电量环线宽倍数", "persist.land.sb_capsule_ring_w", "1", 0.5f, 1.6f, 0.05f, false, 2);
+        c.slider("信号点粗细", "信号点大小倍数（三层环为信号环线宽）", "persist.land.sb_capsule_dot_w", "1", 0.5f, 1.6f, 0.05f, false, 2);
 
         heading("玻璃", true);
         c = card();
