@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 final class NcBackgroundImage {
     static final String MODE = "persist.land.nc_background_mode";
     static final String IMAGE = "persist.land.nc_background_image";
+    static final String SYNC_CONTROL_CENTER = "persist.land.nc_background_sync_cc";
     static final String SYSTEM = "system", WALLPAPER = "wallpaper", CUSTOM = "custom";
     static final Executor IO = Executors.newSingleThreadExecutor();
     private static final int MAX_EDGE = 2880;

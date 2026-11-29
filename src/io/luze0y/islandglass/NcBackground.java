@@ -25,12 +25,15 @@ import java.lang.reflect.Method;
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
 
-/** 通知中心自己的底图，随通知面板展开并与面板一起切换。 */
+/** 通知中心底图，可与控制中心共用。 */
 final class NcBackground {
     private static final String TAG = "FucSuperX";
     private static final String PHONE = "com.vivo.systemui.statusbar.phone.";
     private static final String SHADE = "com.android.systemui.shade.";
+    private static final String CONTROL_CENTER_WINDOW =
+            "com.vivo.systemuiplugin.systemui.vivoqscenter.QSCenterWindowView";
     private static final int NOTIFICATIONS = 1;
+    private static final int CONTROL_CENTER = 2;
     private static final int SHADE_STATE = 0;
     private static final int HOME_TASK = 2;
 
@@ -48,6 +51,7 @@ final class NcBackground {
 
     private final XposedModule module;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private WeakReference<FrameLayout> panelHolder = new WeakReference<>(null);
     private WeakReference<FrameLayout> shade = new WeakReference<>(null);
     private WeakReference<BackgroundSurface> layer = new WeakReference<>(null);
     private volatile Source source = Source.read();
@@ -55,7 +59,7 @@ final class NcBackground {
     private Method getViewRoot, setRecordingTarget;
     private NcGlassBackdrop glassBackdrop;
     private int request;
-    private boolean loading, listening;
+    private boolean loading, listening, syncControlCenter;
     private int page, barState;
     private float progress;
 
@@ -85,7 +89,7 @@ final class NcBackground {
             FrameLayout root = (FrameLayout) chain.getThisObject();
             for (int i = 0; i < root.getChildCount(); i++) {
                 if (panel.isInstance(root.getChildAt(i))) {
-                    attach((FrameLayout) root.getChildAt(i));
+                    attach(root, (FrameLayout) root.getChildAt(i));
                     break;
                 }
             }
@@ -156,9 +160,10 @@ final class NcBackground {
         }
     }
 
-    private void attach(FrameLayout panel) {
-        if (shade.get() == panel) return;
+    private void attach(FrameLayout holder, FrameLayout panel) {
+        if (panelHolder.get() == holder && shade.get() == panel) return;
         removeLayer();
+        panelHolder = new WeakReference<>(holder);
         shade = new WeakReference<>(panel);
         if (!listening) {
             Context context = panel.getContext().getApplicationContext();
@@ -172,10 +177,14 @@ final class NcBackground {
             listening = true;
         }
         refreshSelection();
-        show();
     }
 
     private void refreshSelection() {
+        boolean sync = "1".equals(Conf.get(NcBackgroundImage.SYNC_CONTROL_CENTER, "0"));
+        if (sync != syncControlCenter) {
+            syncControlCenter = sync;
+            removeLayer();
+        }
         Source next = Source.read();
         if (!next.equals(source)) {
             source = next;
@@ -183,13 +192,13 @@ final class NcBackground {
         } else if (drawable == null) {
             load();
         }
+        show();
     }
 
     private void reload() {
         request++;
         drawable = null;
         removeLayer();
-        show();
         loading = false;
         load();
     }
@@ -226,21 +235,33 @@ final class NcBackground {
 
     private void show() {
         BackgroundSurface image = layer.get();
-        boolean open = drawable != null && page == NOTIFICATIONS && barState == SHADE_STATE && progress > 0f;
+        boolean coverPage = page == NOTIFICATIONS || (syncControlCenter && page == CONTROL_CENTER);
+        boolean open = drawable != null && coverPage && barState == SHADE_STATE && progress > 0f;
         if (drawable != null && image == null) {
             FrameLayout panel = shade.get();
-            if (panel == null) return;
-            image = new BackgroundSurface(panel.getContext());
+            FrameLayout parent = syncControlCenter ? panelHolder.get() : panel;
+            if (parent == null) return;
+            image = new BackgroundSurface(parent.getContext());
             image.setVisibility(View.INVISIBLE);
             image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             image.setImageDrawable(drawable);
-            panel.addView(image, 0, new FrameLayout.LayoutParams(-1, -1));
+            int index = syncControlCenter ? sharedLayerIndex(parent, panel) : 0;
+            parent.addView(image, index, new FrameLayout.LayoutParams(-1, -1));
             layer = new WeakReference<>(image);
         }
         if (image != null) {
             image.setAlpha(progress);
             image.setVisibility(open ? View.VISIBLE : View.INVISIBLE);
         }
+    }
+
+    private int sharedLayerIndex(FrameLayout holder, View notificationPanel) {
+        // 公共底图放在两页内容下面，横滑切页时两边继续共用同一张图。
+        for (int i = 0; i < holder.getChildCount(); i++) {
+            View child = holder.getChildAt(i);
+            if (child == notificationPanel || CONTROL_CENTER_WINDOW.equals(child.getClass().getName())) return i;
+        }
+        return holder.getChildCount();
     }
 
     private void removeLayer() {

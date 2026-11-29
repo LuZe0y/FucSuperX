@@ -338,7 +338,7 @@ public class SettingsActivity extends Activity {
         footer("所有数值为相对系统原值的倍数，点按滑块右侧数值恢复 1.00。修改即时生效，无需 root。原子岛不受本页影响。");
     }
 
-    /** 通知中心：顶部时间 / 日期的大小与位置，控制中心不受影响。 */
+    /** 通知中心背景、顶部时间与日期。 */
     private void buildNc() {
         buildNcBackground();
         boolean cp = copyBanner("nc");
@@ -374,7 +374,7 @@ public class SettingsActivity extends Activity {
         c.segmented("时间日期位置", "通知在另一侧", "persist.land.nc_land_side", "left",
                 new String[]{"left", "right"}, new String[]{"左半屏", "右半屏"});
 
-        footer("这些设置仅用于通知中心。点按滑块右侧数值可恢复默认。");
+        footer("点按滑块右侧数值可恢复默认。");
     }
 
     private void buildNcBackground() {
@@ -400,6 +400,8 @@ public class SettingsActivity extends Activity {
                         }
                     }).setNegativeButton("取消", null).show();
         });
+        card.toggle("同步到控制中心", "控制中心沿用通知中心的背景来源",
+                NcBackgroundImage.SYNC_CONTROL_CENTER, "0");
         if (selected == 1) footer("动态壁纸使用最近一次桌面画面，返回桌面时刷新。");
         if (selected == 2) {
             card.link("更换图片", "居中裁切并铺满通知中心", this::pickNcBackground);
