@@ -168,7 +168,12 @@ final class SystemGlass {
             int style = (Integer) s;
             if (style < GLASS_MIN || style > GLASS_MAX) return chain.proceed();
             Object r = chain.proceed();
-            scale(g);
+            Float textBlur = NcTextGlass.applyingBlur();
+            if (textBlur == null) {
+                scale(g);
+            } else if (geo[0] != null && textBlur != 1f) {
+                geo[0].setFloat(g, geo[0].getFloat(g) * textBlur);
+            }
             return r;
         });
 
@@ -284,6 +289,7 @@ final class SystemGlass {
         force.setAccessible(true);
         mForce = force;
         module.hook(force).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (NcTextGlass.applyingBlur() != null) return chain.proceed();
             Object[] args = chain.getArgs().toArray();
             Object me = chain.getThisObject();
             int cat = category(me);

@@ -338,8 +338,10 @@ public class SettingsActivity extends Activity {
         Card c = card();
         c.toggle("大号居中", "日期在上、时间放大在下，均水平居中", "persist.land.nc_bigclock", "1");
         c.toggle("日期单行", "日期与星期显示在同一行", "persist.land.nc_date_oneline", "1");
+        c.toggle("显示农历", "在公历日期后显示农历月日", "persist.land.nc_date_lunar", "0");
         c.slider("时间字号", "相对系统原字号的倍数，超出屏幕宽度时自动缩小", "persist.land.nc_clock_scale", "2", 1f, 3f, 0.05f, false, 2);
         c.slider("下移距离", "整体向下移动，单位 dp（竖屏）", "persist.land.nc_clock_offset", "42", 0f, 200f, 1f, false, 0);
+        c.slider("时钟与通知间距", "竖屏大号居中时微调间距（dp），0 为默认", "persist.land.nc_notify_gap", "0", -24f, 120f, 1f, false, 0);
         c.toggle("上滑顶部模糊", "上滑通知时渐进模糊延长到时间下方，通知不再与时间重叠", "persist.land.nc_top_blur", "1");
         c.slider("模糊延伸", "模糊在时间下方再延伸的距离，单位 dp", "persist.land.nc_top_blur_ext", "40", 0f, 200f, 1f, false, 0);
         c.slider("模糊渐入", "上滑这段距离内模糊逐渐出现，单位 dp，0 为立即出现（系统原版）", "persist.land.nc_top_blur_fade", "60", 0f, 200f, 1f, false, 0);
@@ -356,6 +358,7 @@ public class SettingsActivity extends Activity {
                         "HA", "HA 衬线", "HA 方形", "圆体", "衬线", "粗衬线",
                         "镂空", "内线", "丝线", "窄体", "紧凑"});
         c.slider("字重", "仅对自选字体生效，点按数值恢复字体默认", "persist.land.nc_clock_wght", "-1", 100f, 900f, 50f, true, 0);
+        buildNcTextGlass();
 
         heading("横屏", true);
         c = card();
@@ -363,7 +366,26 @@ public class SettingsActivity extends Activity {
         c.segmented("时间日期位置", "通知在另一侧", "persist.land.nc_land_side", "left",
                 new String[]{"left", "right"}, new String[]{"左半屏", "右半屏"});
 
-        footer("只改通知中心的字号和位置，控制中心不受影响。点按滑块右侧数值恢复默认。修改即时生效。");
+        footer("这些设置仅用于通知中心。点按滑块右侧数值可恢复默认。");
+    }
+
+    private void buildNcTextGlass() {
+        heading("文字玻璃材质", true);
+        Card c = card();
+        c.toggle("时钟与日期使用通知卡材质", "玻璃仅渲染在文字笔画内，开启后时钟原位淡入淡出",
+                "persist.land.nc_text_glass", "0");
+        c.slider("染色强度", "玻璃染色的倍数", "persist.land.nc_text_glass_tint", "1", 0f, 3f, 0.05f, false, 2);
+        c.slider("模糊半径", "笔画内背景模糊的倍数", "persist.land.nc_text_glass_blur", "1", 0f, 3f, 0.05f, false, 2);
+        c.slider("饱和度", "笔画内背景色彩的倍数", "persist.land.nc_text_glass_sat", "1", 0f, 3f, 0.05f, false, 2);
+        c.slider("整体不透明度", "含染色、折射和高光", "persist.land.nc_text_glass_alpha", "1", 0f, 1f, 0.05f, false, 2);
+
+        c = card();
+        c.slider("折射强度", "背景扭曲程度的倍数", "persist.land.nc_text_glass_refr", "1", 0f, 3f, 0.05f, false, 2);
+        c.slider("折射范围", "折射向笔画内侧延伸的倍数", "persist.land.nc_text_glass_refr_r", "1", 0f, 3f, 0.05f, false, 2);
+
+        c = card();
+        c.slider("边缘高光强度", "笔画内沿亮度的倍数", "persist.land.nc_text_glass_light", "1", 0f, 3f, 0.05f, false, 2);
+        c.slider("边缘高光宽度", "笔画内沿宽度的倍数", "persist.land.nc_text_glass_light_w", "1", 0f, 3f, 0.05f, false, 2);
     }
 
     private void buildSb() {

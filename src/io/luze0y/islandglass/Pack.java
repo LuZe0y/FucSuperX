@@ -48,6 +48,11 @@ final class Pack {
                     {"nc_land_side", "left"}, {"nc_top_blur", "1"},
                     {"nc_top_blur_ext", "40"}, {"nc_top_blur_fade", "60"},
                     {"nc_date_oneline", "1"},
+                    {"nc_date_lunar", "0"}, {"nc_notify_gap", "0"}, {"nc_text_glass", "0"},
+                    {"nc_text_glass_tint", "1"}, {"nc_text_glass_blur", "1"},
+                    {"nc_text_glass_sat", "1"}, {"nc_text_glass_alpha", "1"},
+                    {"nc_text_glass_refr", "1"}, {"nc_text_glass_refr_r", "1"},
+                    {"nc_text_glass_light", "1"}, {"nc_text_glass_light_w", "1"},
             },
             {
                     {"sb_capsule_h", "32"}, {"sb_capsule_ring", "32"},
@@ -59,6 +64,8 @@ final class Pack {
                     {"sb_capsule_style", "1"}, {"sb_capsule_ring_w", "1"}, {"sb_capsule_dot_w", "1"},
                     {"sb_capsule_form", "RING"}, {"sb_capsule_zone_top", "LEVEL"},
                     {"sb_capsule_zone_mid", "WIFI"}, {"sb_capsule_zone_bot", "SIGNAL"},
+                    {"sb_capsule_keyguard", "0"},
+                    {"sb_capsule_dual_wifi", "1"},
             },
     };
 

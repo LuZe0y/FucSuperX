@@ -3,8 +3,11 @@ package io.luze0y.islandglass;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.icu.util.Calendar;
+import android.icu.util.ChineseCalendar;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -26,7 +29,7 @@ import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * 通知中心顶部时间 / 日期改成 iOS 式大号居中：只改字号和位置，不改内容与行为。
+ * 通知中心顶部时间 / 日期改成 iOS 式大号居中，可选显示农历和通知卡材质字形。
  * 日期居中放在上面一行（右侧按钮保持在这一行），时间放大后居中放在下面。
  * 只作用于通知中心（父级为 VivoSimpleHeaderContainer 的 VivoQSHeader），控制中心不动；横屏不动。
  *   nc_bigclock      1 开（默认）/ 0 关
@@ -48,6 +51,7 @@ final class NcHeader {
     private static final int ID_DATE = 0x770b06b5, ID_ICONS = 0x770b0331; // right_date / icon_container 兜底
 
     private final XposedModule module;
+    private final ClassLoader systemUiLoader;
     private volatile boolean on = true;
     private volatile float scale = 2f;
     private volatile float offsetDp = 42f;
@@ -57,9 +61,11 @@ final class NcHeader {
     private volatile boolean topBlur = true;
     private volatile float blurExtDp = 40f;
     private volatile boolean dateOneLine = true;
+    private volatile boolean lunarDate;
+    private final NcTextGlass textGlass;
     private final Map<View, Integer> availW = new WeakHashMap<>();        // header -> 时间可用宽度
-    private final Map<TextView, Boolean> joined = new WeakHashMap<>();    // 日期 -> 已合并成一行
-    private Method mUpdateDate;
+    private record DateText(CharSequence original, String rendered) {}
+    private final Map<TextView, DateText> dates = new WeakHashMap<>();
     private Field fTopBlur;
     private final Map<View, Integer> blurWant = new WeakHashMap<>(); // top_blur_view -> 延长后的高度
     private int idHour, idLockDate;
@@ -78,16 +84,22 @@ final class NcHeader {
     private final Map<TextView, Integer> gravity = new WeakHashMap<>();  // 日期 -> 原 gravity
     private final Handler main = new Handler(Looper.getMainLooper());
 
-    NcHeader(XposedModule module) {
+    NcHeader(XposedModule module, ClassLoader systemUiLoader) {
         this.module = module;
+        this.systemUiLoader = systemUiLoader;
+        textGlass = new NcTextGlass(systemUiLoader);
     }
 
     void install(ClassLoader cl) throws Throwable {
         load();
         Conf.subscribe(k -> {
             if (k != null && k.startsWith("nc_")) {
-                load();
-                main.post(this::refreshAll);
+                main.post(() -> {
+                    boolean materialOnly = k.startsWith("nc_text_glass_");
+                    if (materialOnly) textGlass.load();
+                    else load();
+                    refreshAll(materialOnly);
+                });
             }
         });
         headerClass = cl.loadClass(HEADER);
@@ -123,20 +135,16 @@ final class NcHeader {
             h.requestLayout();
             return r;
         });
-        // 收起 / 展开时系统用一个「假时钟」（状态栏字体）按时间控件的大小和位置做过渡动画，
-        // 同时把时间颜色过渡成状态栏颜色。自选字体时假时钟仍是系统字体，过渡中途会换成另一种字形。
-        // 动画量尺寸前（getViewWidth）把假时钟换成同样的字体和行高，让它以自选字体缩到状态栏，
-        // 只在最后变成状态栏小时钟时换回系统字体；选回系统默认时还原。
-        Field fBar = headerClass.getDeclaredField("mBarClock");
-        fBar.setAccessible(true);
-        // 收起后半段由 SystemUI 自己把假时钟移到状态栏时钟上并交叉淡变（runStatusBarClockTranslationYAnimation），
-        // 状态栏时钟换成同一种字体后这一段就是无缝的，这里不再另做淡变（另做会和系统的位移冲突，结束时闪出大号时间）。
+        installClockTransitionHooks(cl);
+        // 使用原生飞行动画时，在测量过渡时钟之前同步字体与行高。
         Method gvw = headerClass.getDeclaredMethod("getViewWidth", View.class);
         module.hook(gvw).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object a = chain.getArg(0);
             View h = (View) chain.getThisObject();
             TextView c = clock(h);
-            if (a instanceof TextView && a != c && c != null) syncFake((TextView) a, c, h);
+            if (a instanceof TextView && a != c && c != null && !useShortTransition(h)) {
+                syncFake((TextView) a, c, h);
+            }
             return chain.proceed();
         });
         // VivoQSHeader 没有覆写 onMeasure，挂在父类 ConstraintLayout 上并按实例过滤
@@ -155,8 +163,18 @@ final class NcHeader {
                 relayout(h);
                 if ("lock".equals(font)) h.post(() -> applyStyle(h)); // 锁屏换字体后跟上（无变化时不做任何事）
             } else topBlur(h, null, null);
+            if (textGlass.enabled()) applyTextGlass(h);
             return r;
         });
+        try {
+            Method glassChanged = headerClass.getDeclaredMethod("onGlassMaterialLevelChanged");
+            module.hook(glassChanged).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object result = chain.proceed();
+                if (textGlass.enabled()) applyTextGlass((View) chain.getThisObject());
+                return result;
+            });
+        } catch (NoSuchMethodException ignored) {
+        }
         // top_blur_view 在 RelativeLayout 里（第一个子视图，先于顶栏布局）；父级单独重新布局时会按测量高度复位
         Method rl = android.widget.RelativeLayout.class.getDeclaredMethod("onLayout",
                 boolean.class, int.class, int.class, int.class, int.class);
@@ -172,19 +190,55 @@ final class NcHeader {
         // 日期文本由 VivoDateView.updateDate 按「M月d日\nEEEE」生成（日期变化、语言、时区等都会重设），每次生成后合并成一行
         try {
             Class<?> dv = cl.loadClass("com.vivo.systemuiplugin.systemui.statusbar.header.VivoDateView");
-            mUpdateDate = dv.getDeclaredMethod("updateDate");
-            mUpdateDate.setAccessible(true);
-            module.hook(mUpdateDate).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            Method updateDate = dv.getDeclaredMethod("updateDate");
+            module.hook(updateDate).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 Object r = chain.proceed();
                 TextView t = (TextView) chain.getThisObject();
                 ViewParent p = t.getParent();
-                if (p instanceof View && headerClass.isInstance(p)) joinDate((View) p, t);
+                if (p instanceof View && headerClass.isInstance(p)) {
+                    dates.remove(t); // VivoDateView 这次刚写入原文
+                    updateDateText((View) p, t);
+                }
                 return r;
             });
         } catch (Throwable t) {
             Log.w(TAG, "nc header: date view hook failed: " + t);
         }
         Log.i(TAG, "nc header hooks installed, on=" + on + " scale=" + scale);
+    }
+
+    private boolean useShortTransition(View header) {
+        return textGlass.enabled() && isNc(header);
+    }
+
+    private void installClockTransitionHooks(ClassLoader pluginLoader) {
+        try {
+            Method shortAnimation = headerClass.getDeclaredMethod("runShortAnimation");
+            Class<?> controller = Class.forName(
+                    "com.vivo.systemui.animation.header.VivoQsHeaderTransitionAnimationController",
+                    false, systemUiLoader);
+            Method enableAnimation = controller.getDeclaredMethod("enableAnimation");
+            // 插件顶栏走系统的原位淡入淡出，SystemUI 同时停用负责另一半过渡的假时钟。
+            module.hook(shortAnimation).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain ->
+                    useShortTransition((View) chain.getThisObject()) ? true : chain.proceed());
+            module.hook(enableAnimation).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain ->
+                    textGlass.enabled() ? false : chain.proceed());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Log.w(TAG, "nc header: clock transition hooks unavailable", e);
+        }
+        try {
+            Class<?> spring = pluginLoader.loadClass("com.vivo.systemuiplugin.systemui.qs.anim.QSGridSpringDisplayableKt");
+            Method scaleView = spring.getDeclaredMethod("applySoftEffectScale", View.class, float.class);
+            module.hook(scaleView).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                View view = (View) chain.getArg(0);
+                if ((Float) chain.getArg(1) != 0f && textGlass.hasGlass(view)) {
+                    return chain.proceed(new Object[]{view, 0f});
+                }
+                return chain.proceed();
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Log.w(TAG, "nc header: clock spring hook unavailable", e);
+        }
     }
 
     private void track(View h) {
@@ -253,7 +307,7 @@ final class NcHeader {
             } else applyFont(c, fileFace(f), null);
             sizeClock(h, c, act);
             compact(c, act && !"sys".equals(f));
-            syncBar(h, c, act && !"sys".equals(f) && metrics.containsKey(c));
+            syncBar(h, c, act && !textGlass.enabled() && !"sys".equals(f) && metrics.containsKey(c));
         }
         View d = child(h, "right_date", ID_DATE, true);
         if (d instanceof TextView) {
@@ -263,13 +317,20 @@ final class NcHeader {
                 if (ld != null) applyFont(dt, ld.getTypeface(), ld.getFontVariationSettings());
             } else applyFont(dt, null, null);
         }
-        if (d instanceof TextView) joinDate(h, (TextView) d);
         if (d instanceof TextView) {
             TextView t = (TextView) d;
+            updateDateText(h, t);
             if (!gravity.containsKey(t)) gravity.put(t, t.getGravity());
             int g = act ? Gravity.CENTER_HORIZONTAL : gravity.get(t);
             if (t.getGravity() != g) t.setGravity(g);
         }
+        if (isNc(h)) textGlass.apply(c, d instanceof TextView date ? date : null);
+    }
+
+    private void applyTextGlass(View h) {
+        if (!isNc(h)) return;
+        View d = child(h, "right_date", ID_DATE, true);
+        textGlass.apply(clock(h), d instanceof TextView date ? date : null);
     }
 
     /**
@@ -318,23 +379,38 @@ final class NcHeader {
         return p.measureText(sb.toString()) + c.getPaddingLeft() + c.getPaddingRight() + 1;
     }
 
-    /** 日期与星期合并成一行（换行改空格）；关闭或不适用时让系统重新生成原文本。 */
-    private void joinDate(View h, TextView t) {
-        boolean want = active(h) && dateOneLine && h.getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_PORTRAIT;
-        CharSequence cs = t.getText();
-        if (want) {
-            if (cs != null && cs.toString().indexOf('\n') >= 0) {
-                joined.put(t, Boolean.TRUE);
-                t.setText(cs.toString().replace('\n', ' '));
-            }
-        } else if (joined.remove(t) != null && mUpdateDate != null) {
-            try {
-                mUpdateDate.invoke(t);
-            } catch (Throwable e) {
-                Log.w(TAG, "nc header: restore date failed", e);
-            }
+    private void updateDateText(View h, TextView t) {
+        if (!isNc(h)) return;
+        CharSequence current = t.getText();
+        DateText previous = dates.get(t);
+        CharSequence original = previous != null && TextUtils.equals(current, previous.rendered())
+                ? previous.original() : current;
+        if (TextUtils.isEmpty(original)) return;
+        boolean single = active(h) && dateOneLine && portrait(h);
+        String rendered = single ? original.toString().replace('\n', ' ') : original.toString();
+        if (lunarDate) rendered += " · " + lunarToday();
+        if (TextUtils.equals(original, rendered)) {
+            dates.remove(t);
+            if (!TextUtils.equals(current, original)) t.setText(original);
+        } else {
+            dates.put(t, new DateText(original, rendered));
+            if (!TextUtils.equals(current, rendered)) t.setText(rendered);
         }
+    }
+
+    private static String lunarToday() {
+        ChineseCalendar lunar = new ChineseCalendar();
+        String[] months = {"正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"};
+        String digits = "一二三四五六七八九";
+        int day = lunar.get(Calendar.DAY_OF_MONTH);
+        String date = switch (day) {
+            case 10 -> "初十";
+            case 20 -> "二十";
+            case 30 -> "三十";
+            default -> (day < 10 ? "初" : day < 20 ? "十" : "廿") + digits.charAt(day % 10 - 1);
+        };
+        return "农历" + (lunar.get(Calendar.IS_LEAP_MONTH) == 1 ? "闰" : "")
+                + months[lunar.get(Calendar.MONTH)] + "月" + date;
     }
 
     /** tf 为 null 时恢复系统字体；系统自己改过字体（与上次写入不同）时以系统新值为准。 */
@@ -707,15 +783,23 @@ final class NcHeader {
         return Math.round(offsetDp * h.getResources().getDisplayMetrics().density);
     }
 
-    private void refreshAll() {
+    private static boolean portrait(View h) {
+        return h.getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    private void refreshAll(boolean materialOnly) {
         List<View> hs;
         synchronized (headers) {
             hs = new ArrayList<>(headers.keySet());
         }
         for (View h : hs) {
             try {
-                applyStyle(h);
-                h.requestLayout();
+                if (materialOnly) {
+                    applyTextGlass(h);
+                } else {
+                    applyStyle(h);
+                    h.requestLayout();
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "nc header refresh failed", t);
             }
@@ -739,6 +823,8 @@ final class NcHeader {
         landSplit = !"0".equals(Conf.get("persist.land.nc_land_split", "1").trim());
         topBlur = !"0".equals(Conf.get("persist.land.nc_top_blur", "1").trim());
         dateOneLine = !"0".equals(Conf.get("persist.land.nc_date_oneline", "1").trim());
+        lunarDate = "1".equals(Conf.get("persist.land.nc_date_lunar", "0").trim());
+        textGlass.load();
         try {
             float v = Float.parseFloat(Conf.get("persist.land.nc_top_blur_ext", "40").trim());
             blurExtDp = Float.isNaN(v) ? 40f : Math.max(0f, Math.min(200f, v));

@@ -20,7 +20,7 @@ final class StatusBarPage extends LinearLayout {
     static final String KEY_PREFIX = "persist.land.sb_capsule";
     private static final String[] STYLES = {"圆环", "三层环", "双侧点", "自定义"};
     private static final SbGlyph.Form[] FORMS = SbGlyph.Form.values();
-    private static final String[] FORM_NAMES = {"圆环", "胶囊", "矩形", "环外信号"};
+    private static final String[] FORM_NAMES = {"圆环", "胶囊", "正方形", "环外信号"};
     private static final String[] WIDGETS = {"NONE", "LEVEL", "LEVEL_BOLT", "AUTO_NET", "WIFI", "WIFI2", "TYPE",
             "SIGNAL", "SIGNAL2", "PLANE", "BOLT"};
     private static final String[] WIDGET_NAMES = {"留空", "电量数字", "电量与闪电", "自动网络", "主 Wi-Fi", "副 Wi-Fi",
@@ -37,6 +37,7 @@ final class StatusBarPage extends LinearLayout {
     private Preview preview;
     private TextView styleDescription;
     private int scene;
+    private boolean showDualWifi;
 
     StatusBarPage(SettingsActivity ui, int titleColor, int secondaryColor, int accent, int surface, boolean hasPack) {
         super(ui);
@@ -53,7 +54,7 @@ final class StatusBarPage extends LinearLayout {
             margin.topMargin = dp(12);
             master.setLayoutParams(margin);
         }
-        master.toggle("启用状态栏自定义", "应用于桌面和应用内的顶部状态栏", KEY_PREFIX, "1");
+        master.toggle("启用状态栏自定义", "应用于桌面和应用内的顶部状态栏，自定义样式可同时应用于锁屏", KEY_PREFIX, "1");
 
         controls = new LinearLayout(ui);
         controls.setOrientation(VERTICAL);
@@ -84,14 +85,12 @@ final class StatusBarPage extends LinearLayout {
         Configuration config = getResources().getConfiguration();
         int columns = config.screenWidthDp >= 346 && config.fontScale < 1.3f ? 4 : 2;
         styles = new Options(STYLES, columns, true, i -> save("_style", String.valueOf(i + 1)));
-        for (int i = 0; i < STYLES.length - 1; i++) {
-            styles.thumbnails[i].showGlyph(i + 1, null, SAMPLES[0]);
-        }
         styleBox.addView(styles, rowSpacing());
         styleDescription = ui.text("", 13, secondaryColor, false);
         LayoutParams descriptionLp = new LayoutParams(-1, -2);
         descriptionLp.topMargin = dp(8);
         styleBox.addView(styleDescription, descriptionLp);
+        iconCard.toggle("双 Wi-Fi 图标", "双 WLAN 同时连接时显示副 Wi-Fi", key("_dual_wifi"), "1");
 
         customControls = iconCard.group();
         LinearLayout formBox = customControls.block("外形", null, null);
@@ -100,10 +99,11 @@ final class StatusBarPage extends LinearLayout {
         customControls.choice("上方图标", null, key("_zone_top"), "LEVEL", WIDGETS, WIDGET_NAMES);
         customControls.choice("中间图标", null, key("_zone_mid"), "WIFI", WIDGETS, WIDGET_NAMES);
         customControls.choice("下方图标", null, key("_zone_bot"), "SIGNAL", WIDGETS, WIDGET_NAMES);
+        customControls.toggle("应用于锁屏状态栏", "用自定义图标替换锁屏上的网络与电量图标", key("_keyguard"), "0");
 
         ui.heading(controls, "图标大小与颜色", true);
         Card sizing = ui.card(controls);
-        sizing.slider("图标高度", "dp", key("_ring"), "32", 16f, 35f, 1f, false, 0);
+        sizing.slider("图标大小", "dp", key("_ring"), "32", 16f, 35f, 1f, false, 0);
         sizing.slider("电量轮廓粗细", "倍数", key("_ring_w"), "1", 0.5f, 1.6f, 0.05f, false, 2);
         sizing.toggle("按电池状态着色", "充电绿色，省电黄色，20% 以下红色", key("_color"), "0");
         signalControls = sizing.group();
@@ -162,6 +162,7 @@ final class StatusBarPage extends LinearLayout {
         int style = SbGlyph.style(Prop.get(key("_style"), "1"));
         SbGlyph.Layout layout = SbGlyph.Layout.read(Prop::get);
         boolean custom = style == 4;
+        showDualWifi = flag("_dual_wifi", true);
         boolean clock = flag("_clock_hide", false), speed = flag("_speed", true), temp = flag("_temp", true);
         customControls.setVisibility(custom ? VISIBLE : GONE);
         signalControls.setVisibility(!custom || layout.hasSignal() ? VISIBLE : GONE);
@@ -181,6 +182,9 @@ final class StatusBarPage extends LinearLayout {
                 number("_ring", 32f, 16f, 35f), number("_ring_w", 1f, .5f, 1.6f),
                 number("_dot_w", 1f, .5f, 1.6f), flag("_color", false),
                 clock, speed, temp, number("_text", 1f, .6f, 1.4f));
+        for (int i = 0; i < STYLES.length - 1; i++) {
+            styles.thumbnails[i].showGlyph(i + 1, null, SAMPLES[0]);
+        }
         styles.thumbnails[STYLES.length - 1].showGlyph(4, layout, SAMPLES[scene]);
         for (int i = 0; i < FORMS.length; i++) {
             forms.thumbnails[i].showGlyph(4, layout.withForm(FORMS[i]), SAMPLES[scene]);
@@ -363,7 +367,7 @@ final class StatusBarPage extends LinearLayout {
         private void configure() {
             if (sample == null || getWidth() == 0 || getHeight() == 0) return;
             float height = Math.min(getHeight(), dp(full ? 52 : 31));
-            glyph.configure(height, dp(ringDp * (full ? 1.3f : 1f)), ringScale, dotScale, style, layout);
+            glyph.configure(height, dp(ringDp * (full ? 1.3f : 1f)), ringScale, dotScale, style, layout, showDualWifi);
             if (full) readouts.configure(height, textScale, clock, speed, temp);
             float textWidth = full ? readouts.width() : 0f;
             gap = textWidth > 0f ? height * .06f : 0f;

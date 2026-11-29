@@ -64,6 +64,7 @@ public class ModuleEntry extends XposedModule {
     private Field fBlurVisible, fPaint, fMainCapsule;
     private Method mSysNeedBlur, mGetDisplayRect, mIsAppTransition;
     private SystemGlass systemGlass;
+    private ClassLoader systemUiLoader;
 
     static {
         Log.e(TAG, "class loaded");
@@ -98,6 +99,7 @@ public class ModuleEntry extends XposedModule {
         }
         if (SYSUI.equals(param.getPackageName()) && SYSUI.equals(processName) && param.isFirstPackage()
                 && systemGlass != null) {
+            systemUiLoader = param.getClassLoader();
             try {
                 systemGlass.installSysui(param.getClassLoader()); // 下拉面板背景模糊
             } catch (Throwable t) {
@@ -112,6 +114,11 @@ public class ModuleEntry extends XposedModule {
                 new NcTopBlur(this).install(param.getClassLoader()); // 通知中心上滑顶部模糊延长到大号时间下方
             } catch (Throwable t) {
                 error("nc top blur install failed", t);
+            }
+            try {
+                new NcSpacing(this).install(param.getClassLoader());
+            } catch (Throwable t) {
+                error("nc spacing install failed", t);
             }
             try {
                 new SbCapsule(this).install(param.getClassLoader()); // 状态栏网速 / 信号 / Wi-Fi / 电池合进玻璃胶囊
@@ -147,6 +154,7 @@ public class ModuleEntry extends XposedModule {
         boolean sysui = SYSUI.equals(pkg) && SYSUI.equals(processName);
         boolean plugin = PLUGIN_PKG.equals(pkg); // 原子岛实际运行在 com.vivo.systemuiplugin:island 独立进程
         if (!sysui && !plugin) return;
+        if (sysui) systemUiLoader = param.getDefaultClassLoader();
         try {
             install();
             info("installed in " + processName + " (pkg=" + pkg + ")");
@@ -268,7 +276,7 @@ public class ModuleEntry extends XposedModule {
         if (!hookedLoaders.add(cl)) return;
         if (SYSUI.equals(processName)) {
             try {
-                new NcHeader(this).install(cl); // 通知中心时间 / 日期大号居中
+                new NcHeader(this, systemUiLoader).install(cl); // 通知中心时间 / 日期大号居中
             } catch (Throwable t) {
                 error("nc header install failed", t);
             }

@@ -56,7 +56,7 @@ import static io.luze0y.islandglass.SbGlyph.NET_NONE;
 import static io.luze0y.islandglass.SbGlyph.NET_WIFI;
 
 /**
- * 状态栏液态玻璃胶囊（SystemUI 主进程，仅桌面 / 应用内的顶部状态栏 PhoneStatusBarView）。
+ * 状态栏液态玻璃胶囊（SystemUI 主进程）。自定义图标也可挂载到 Vivo 锁屏状态栏。
  *
  * 隐藏原生的网速、移动信号、Wi-Fi 与电池图标（可选隐藏左侧时钟），在 system_icons 末尾放一个自绘内容视图（Cap）：
  *   左侧：上排「网速  电池温度」，下排大号时间；
@@ -97,11 +97,12 @@ final class SbCapsule {
     private static final String TAG = "FucSuperX";
     private static final String SYSUI = "com.android.systemui";
     private static final String PSBV = "com.android.systemui.statusbar.phone.PhoneStatusBarView";
+    private static final String KEYGUARD_BAR = "com.vivo.systemui.statusbar.phone.VivoKeyguardStatusBarView";
     private static final String SIC = "com.android.systemui.statusbar.phone.StatusIconContainer";
     private static final String BATTERY = "com.vivo.systemui.battery.VivoBatteryMeterView";
     private static final String CLOCK = "com.android.systemui.statusbar.policy.Clock";
     private static final String DARK = "com.android.systemui.plugins.DarkIconDispatcher";
-    /** 由胶囊接管、从图标容器隐藏的槽位。其余图标（含副 Wi-Fi）保持原生显示并被胶囊包住。 */
+    /** 由胶囊接管、从图标容器隐藏的槽位。其余图标保持原生显示并被胶囊包住。 */
     private static final String[] HIDE = {"network_speed", "mobile", "wifi", "airplane"};
     private static final String ACTION_DDS = "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED";
     private static final int CT = 2;
@@ -114,6 +115,8 @@ final class SbCapsule {
     private volatile String tone = "auto";
     private int style = 1;
     private SbGlyph.Layout layout;
+    private boolean showOnKeyguard, showDualWifi;
+    private KeyguardBar keyguardBar;
     /** 内容（文字与圆环）区域高度 dp：固定，文字字号按它计算，与玻璃高度无关。 */
     private static final float CONTENT_DP = 40f;
     private volatile float hDp = 32, ringDp = 32, textK = 1f, ringWK = 1f, dotK = 1f;
@@ -216,13 +219,23 @@ final class SbCapsule {
             }
             return r;
         });
+        try {
+            Method keyguardInflate = cl.loadClass(KEYGUARD_BAR).getDeclaredMethod("onFinishInflate");
+            module.hook(keyguardInflate).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object r = chain.proceed();
+                attachKeyguard((View) chain.getThisObject(), sic);
+                return r;
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "sb capsule: keyguard status bar unavailable", t);
+        }
 
         // 测量前补回忽略槽位：系统 addIgnoredSlots$1 会先清空集合
         Method measure = sic.getDeclaredMethod("onMeasure", int.class, int.class);
         module.hook(measure).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object v = chain.getThisObject();
-            if (v != wIcons.get()) return chain.proceed();
-            syncIgnored((ViewGroup) v, false);
+            if (v == wIcons.get()) syncIgnored((ViewGroup) v, on, added, false);
+            else if (keyguardBar != null) keyguardBar.beforeMeasure(v);
             return chain.proceed();
         });
 
@@ -239,6 +252,10 @@ final class SbCapsule {
         module.hook(dk).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object r = chain.proceed();
             Cap cap = wCap.get();
+            if (keyguardBar != null && chain.getThisObject() == keyguardBar.battery.get()
+                    && chain.getArg(2) instanceof Integer color) {
+                keyguardBar.setColor(color);
+            }
             if (cap != null && chain.getThisObject() == wBattery.get()
                     && chain.getArg(1) instanceof Float && chain.getArg(2) instanceof Integer) {
                 Object areas = chain.getArg(0);
@@ -268,6 +285,8 @@ final class SbCapsule {
         tone = "dark".equals(t) || "light".equals(t) ? t : "auto";
         style = SbGlyph.style(Conf.get("persist.land.sb_capsule_style", "1"));
         layout = style == 4 ? SbGlyph.Layout.read(Conf::get) : null;
+        showOnKeyguard = flag("sb_capsule_keyguard", false);
+        showDualWifi = flag("sb_capsule_dual_wifi", true);
         hDp = num("sb_capsule_h", 32f, 20f, 48f);
         ringDp = num("sb_capsule_ring", 32f, 16f, 35f);
         textK = num("sb_capsule_text", 1f, 0.6f, 1.4f);
@@ -332,7 +351,7 @@ final class SbCapsule {
         ((RelativeLayout) parent).setClipChildren(false);
 
         Context ctx = psbv.getContext();
-        Cap cap = new Cap(ctx);
+        Cap cap = new Cap(ctx, false);
         ll.addView(cap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(psbv, CONTENT_DP)));
         // 玻璃挂在 PhoneStatusBarView（FrameLayout）最底层、横向铺满：RelativeLayout 会把子视图高度限制在自身高度，
         // 玻璃就比内容矮。区域按窗口坐标每帧计算，竖直方向与内容同一个中心
@@ -355,6 +374,7 @@ final class SbCapsule {
 
     /** 配置变化或挂载后：可见性与间距、原生图标隐藏 / 还原、材质与重绘。主线程。 */
     private void refresh() {
+        if (keyguardBar != null) keyguardBar.refresh(on && style == 4 && showOnKeyguard);
         Cap cap = wCap.get();
         Bg bg = wBg.get();
         ViewGroup icons = wIcons.get();
@@ -380,7 +400,7 @@ final class SbCapsule {
                 selfSet = false;
             }
         }
-        syncIgnored(icons, true);
+        syncIgnored(icons, on, added, true);
         cap.reload();
         bg.applyMaterial(true);
     }
@@ -481,7 +501,7 @@ final class SbCapsule {
     }
 
     @SuppressWarnings("unchecked")
-    private void syncIgnored(ViewGroup icons, boolean relayout) {
+    private void syncIgnored(ViewGroup icons, boolean hide, Set<String> added, boolean relayout) {
         Set<String> set;
         try {
             set = (Set<String>) fIgnored.get(icons);
@@ -490,7 +510,7 @@ final class SbCapsule {
         }
         if (set == null) return;
         boolean changed = false;
-        if (on) {
+        if (hide) {
             for (String s : HIDE) {
                 if (set.add(s)) {
                     added.add(s);
@@ -502,6 +522,96 @@ final class SbCapsule {
             added.clear();
         }
         if (changed && relayout) icons.requestLayout();
+    }
+
+    private void attachKeyguard(View header, Class<?> iconContainerClass) {
+        Resources res = header.getResources();
+        View row = header.findViewById(res.getIdentifier("system_icons", "id", SYSUI));
+        View icons = header.findViewById(res.getIdentifier("statusIcons", "id", SYSUI));
+        View battery = header.findViewById(res.getIdentifier("battery", "id", SYSUI));
+        View left = header.findViewById(res.getIdentifier("vivo_keyguard_left_status_icons", "id", SYSUI));
+        if (!(row instanceof LinearLayout sys) || !iconContainerClass.isInstance(icons)
+                || battery == null || battery.getParent() != sys) {
+            Log.w(TAG, "sb capsule: keyguard icon layout not recognized");
+            return;
+        }
+        if (keyguardBar != null) keyguardBar.refresh(false);
+        keyguardBar = new KeyguardBar(sys, (ViewGroup) icons, battery,
+                iconContainerClass.isInstance(left) ? (ViewGroup) left : null);
+        keyguardBar.refresh(on && style == 4 && showOnKeyguard);
+    }
+
+    private final class KeyguardBar {
+        private final WeakReference<LinearLayout> row;
+        private final WeakReference<ViewGroup> icons, leftIcons;
+        private final WeakReference<View> battery;
+        private final Set<String> added = new HashSet<>(), leftAdded = new HashSet<>();
+        private WeakReference<Cap> cap = new WeakReference<>(null);
+        private int color = Color.WHITE;
+        private int batteryVisibility = -1;
+
+        KeyguardBar(LinearLayout row, ViewGroup icons, View battery, ViewGroup leftIcons) {
+            this.row = new WeakReference<>(row);
+            this.icons = new WeakReference<>(icons);
+            this.leftIcons = new WeakReference<>(leftIcons);
+            this.battery = new WeakReference<>(battery);
+        }
+
+        void refresh(boolean enabled) {
+            LinearLayout parent = row.get();
+            View bat = battery.get();
+            ViewGroup right = icons.get(), left = leftIcons.get();
+            if (parent == null || bat == null || right == null) return;
+            Cap view = cap.get();
+            if (enabled) {
+                if (view == null) {
+                    view = new Cap(parent.getContext(), true);
+                    view.keyguardColor = color;
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.gravity = android.view.Gravity.CENTER_VERTICAL;
+                    parent.addView(view, parent.indexOfChild(bat) + 1, lp);
+                    cap = new WeakReference<>(view);
+                    Log.i(TAG, "sb capsule: keyguard glyph attached");
+                }
+                hideBattery(bat);
+                view.reload();
+            } else if (view != null) {
+                cap.clear();
+                parent.removeView(view);
+                if (batteryVisibility != -1) bat.setVisibility(batteryVisibility);
+                batteryVisibility = -1;
+                Log.i(TAG, "sb capsule: keyguard icons restored");
+            }
+            syncIgnored(right, enabled, added, true);
+            if (left != null) syncIgnored(left, enabled, leftAdded, true);
+        }
+
+        void beforeMeasure(Object container) {
+            if (cap.get() == null) return;
+            if (container == icons.get()) {
+                syncIgnored((ViewGroup) container, true, added, false);
+                View bat = battery.get();
+                if (bat != null) hideBattery(bat);
+            } else if (container == leftIcons.get()) {
+                syncIgnored((ViewGroup) container, true, leftAdded, false);
+            }
+        }
+
+        private void hideBattery(View bat) {
+            int visibility = bat.getVisibility();
+            if (batteryVisibility == -1 || visibility != View.GONE) batteryVisibility = visibility;
+            if (visibility != View.GONE) bat.setVisibility(View.GONE);
+        }
+
+        void setColor(int color) {
+            this.color = color;
+            Cap view = cap.get();
+            if (view != null && view.keyguardColor != color) {
+                view.keyguardColor = color;
+                view.invalidate();
+            }
+        }
     }
 
     private static int px(View v, float dp) {
@@ -718,6 +828,8 @@ final class SbCapsule {
     // ---------------- 自绘内容 ----------------
 
     private final class Cap extends View {
+        private final boolean keyguard;
+        private int keyguardColor = Color.WHITE;
         private final SbReadouts readouts = new SbReadouts();
         private final SbGlyph glyph = new SbGlyph();
         private final SbGlyph.Data glyphData = new SbGlyph.Data();
@@ -848,7 +960,7 @@ final class SbCapsule {
             }
             if (w != wifi2) {
                 wifi2 = w;
-                if (style != 1) invalidate();
+                if (showDualWifi) invalidate();
             }
         }
 
@@ -893,8 +1005,9 @@ final class SbCapsule {
             }
         }
 
-        Cap(Context c) {
+        Cap(Context c, boolean keyguard) {
             super(c);
+            this.keyguard = keyguard;
             setWillNotDraw(false);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             setClickable(false);
@@ -909,9 +1022,11 @@ final class SbCapsule {
             Context c = getContext();
             IntentFilter f = new IntentFilter();
             f.addAction(Intent.ACTION_BATTERY_CHANGED);
-            f.addAction(Intent.ACTION_TIME_TICK);
-            f.addAction(Intent.ACTION_TIME_CHANGED);
-            f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+            if (!keyguard) {
+                f.addAction(Intent.ACTION_TIME_TICK);
+                f.addAction(Intent.ACTION_TIME_CHANGED);
+                f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+            }
             f.addAction(WifiManager.RSSI_CHANGED_ACTION);
             f.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
             f.addAction(ACTION_DDS);
@@ -943,10 +1058,12 @@ final class SbCapsule {
             }
             dds = SubscriptionManager.getDefaultDataSubscriptionId();
             rebuildSims();
-            updateTime();
-            lastBytes = -1;
-            removeCallbacks(tick);
-            post(tick);
+            if (!keyguard) {
+                updateTime();
+                lastBytes = -1;
+                removeCallbacks(tick);
+                post(tick);
+            }
         }
 
         @Override
@@ -1155,8 +1272,8 @@ final class SbCapsule {
 
         private void geom(int h) {
             H = h;
-            readouts.configure(H, textK, hideClock, showSpeed, showTemp);
-            glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout);
+            if (!keyguard) readouts.configure(H, textK, hideClock, showSpeed, showTemp);
+            glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
             boolean empty = readouts.width() <= 0f;
             padL = empty ? 0 : H * 0.1f;
             ringPadL = empty ? H * 0.1f : 0;
@@ -1168,6 +1285,7 @@ final class SbCapsule {
         @Override
         protected void onMeasure(int wSpec, int hSpec) {
             int h = MeasureSpec.getMode(hSpec) == MeasureSpec.UNSPECIFIED ? px(this, CONTENT_DP) : MeasureSpec.getSize(hSpec);
+            if (keyguard) h = Math.min(h, px(this, CONTENT_DP));
             if (!on) {
                 setMeasuredDimension(0, h);
                 return;
@@ -1199,7 +1317,7 @@ final class SbCapsule {
                 Sim sim = sims.get(i);
                 glyphData.signal[i] = sim.inService ? sim.lv : 0;
             }
-            glyph.draw(c, visW - ringPadR - glyph.width() / 2f, H / 2f, glyphData, fg, colorful);
+            glyph.draw(c, visW - ringPadR - glyph.width() / 2f, H / 2f, glyphData, keyguard ? keyguardColor : fg, colorful);
         }
 
         /** 当前数据卡的网络制式（4G / 5G 等），没有时为空串。 */
