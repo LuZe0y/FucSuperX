@@ -53,15 +53,18 @@ final class NcBackground {
     private final Handler main = new Handler(Looper.getMainLooper());
     private WeakReference<FrameLayout> panelHolder = new WeakReference<>(null);
     private WeakReference<FrameLayout> shade = new WeakReference<>(null);
-    private WeakReference<BackgroundSurface> layer = new WeakReference<>(null);
+    private WeakReference<BackgroundLayer> layer = new WeakReference<>(null);
     private volatile Source source = Source.read();
     private Drawable drawable;
     private Method getViewRoot, setRecordingTarget;
     private NcGlassBackdrop glassBackdrop;
+    private PanelDarkGlass darkGlass;
     private int request;
     private boolean loading, listening, syncControlCenter;
     private int page, barState;
     private float progress;
+    private Object notificationLaunch;
+    private float launchAlpha = 1f;
 
     NcBackground(XposedModule module) {
         this.module = module;
@@ -96,8 +99,9 @@ final class NcBackground {
             return result;
         });
         module.hook(radius).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-            if (drawable != null || !NcBackgroundImage.SYSTEM.equals(source.mode())) {
+            if (darkGlass != null || drawable != null || !NcBackgroundImage.SYSTEM.equals(source.mode())) {
                 barState = bar.getInt(nc.get(chain.getThisObject()));
+                if (darkGlass != null) darkGlass.setUnlocked(barState == SHADE_STATE);
             }
             return chain.proceed();
         });
@@ -105,6 +109,10 @@ final class NcBackground {
             Object result = chain.proceed();
             float previous = progress;
             progress = Math.max(0f, Math.min(1f, (Float) chain.getArg(0)));
+            if (progress == 0f) {
+                notificationLaunch = null;
+                launchAlpha = 1f;
+            }
             if (previous == 0f && progress > 0f) {
                 page = currentPage.getInt(panelState.invoke(null));
                 refreshSelection();
@@ -124,6 +132,11 @@ final class NcBackground {
         });
         try {
             Method viewRoot = View.class.getMethod("getViewRootImpl");
+            try {
+                darkGlass = new PanelDarkGlass(module, viewRoot, panel);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                Log.w(TAG, "panel dark glass unavailable", e);
+            }
             setRecordingTarget = viewRoot.getReturnType().getMethod("setLRTargetingSurfaceView", SurfaceView.class);
             getViewRoot = viewRoot;
         } catch (ReflectiveOperationException e) {
@@ -136,7 +149,53 @@ final class NcBackground {
                 Log.w(TAG, "nc glass backdrop unavailable", e);
             }
         }
+        installNotificationLaunch(cl);
         installWallpaperRefresh(cl);
+    }
+
+    private void installNotificationLaunch(ClassLoader cl) {
+        try {
+            Class<?> controller = cl.loadClass(
+                    "com.android.systemui.statusbar.notification.NotificationTransitionAnimatorController");
+            Class<?> state = cl.loadClass("com.android.systemui.animation.TransitionAnimator$State");
+            Method start = controller.getDeclaredMethod("onIntentStarted", boolean.class);
+            Method frame = controller.getDeclaredMethod("onTransitionAnimationProgress", state, float.class, float.class);
+            Method end = controller.getDeclaredMethod("onTransitionAnimationEnd", boolean.class);
+            Method cancel = controller.getDeclaredMethod("onTransitionAnimationCancelled");
+            module.hook(start).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (progress > 0f && barState == SHADE_STATE && !NcBackgroundImage.SYSTEM.equals(source.mode())) {
+                    notificationLaunch = chain.getThisObject();
+                }
+                return chain.proceed();
+            });
+            module.hook(frame).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (notificationLaunch == chain.getThisObject()) {
+                    // 与系统缩放通知面板使用同一个插值进度，弹簧回摆时也不会重新露出底图。
+                    launchAlpha = Math.min(launchAlpha, Math.max(0f, 1f - (float) chain.getArg(1)));
+                    show();
+                }
+                return chain.proceed();
+            });
+            module.hook(end).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (notificationLaunch == chain.getThisObject()) {
+                    notificationLaunch = null;
+                    // 系统随后才瞬间收起全屏面板。归零前的最后几帧也要保持隐藏。
+                    launchAlpha = 0f;
+                    show();
+                }
+                return chain.proceed();
+            });
+            module.hook(cancel).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (notificationLaunch == chain.getThisObject()) {
+                    notificationLaunch = null;
+                    launchAlpha = 1f;
+                    show();
+                }
+                return chain.proceed();
+            });
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Log.w(TAG, "nc notification launch transition unavailable", e);
+        }
     }
 
     private void installWallpaperRefresh(ClassLoader cl) {
@@ -165,6 +224,7 @@ final class NcBackground {
         removeLayer();
         panelHolder = new WeakReference<>(holder);
         shade = new WeakReference<>(panel);
+        if (darkGlass != null) darkGlass.attach(holder);
         if (!listening) {
             Context context = panel.getContext().getApplicationContext();
             IntentFilter filter = new IntentFilter(Intent.ACTION_WALLPAPER_CHANGED);
@@ -225,7 +285,7 @@ final class NcBackground {
                 loading = false;
                 if (loaded != null) {
                     drawable = loaded;
-                    BackgroundSurface image = layer.get();
+                    BackgroundLayer image = layer.get();
                     if (image != null) image.setImageDrawable(loaded);
                     show();
                 }
@@ -234,24 +294,23 @@ final class NcBackground {
     }
 
     private void show() {
-        BackgroundSurface image = layer.get();
+        BackgroundLayer image = layer.get();
         boolean coverPage = page == NOTIFICATIONS || (syncControlCenter && page == CONTROL_CENTER);
-        boolean open = drawable != null && coverPage && barState == SHADE_STATE && progress > 0f;
         if (drawable != null && image == null) {
             FrameLayout panel = shade.get();
             FrameLayout parent = syncControlCenter ? panelHolder.get() : panel;
             if (parent == null) return;
-            image = new BackgroundSurface(parent.getContext());
+            image = new BackgroundLayer(parent.getContext());
             image.setVisibility(View.INVISIBLE);
-            image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             image.setImageDrawable(drawable);
             int index = syncControlCenter ? sharedLayerIndex(parent, panel) : 0;
             parent.addView(image, index, new FrameLayout.LayoutParams(-1, -1));
             layer = new WeakReference<>(image);
         }
         if (image != null) {
-            image.setAlpha(progress);
-            image.setVisibility(open ? View.VISIBLE : View.INVISIBLE);
+            float alpha = coverPage && barState == SHADE_STATE ? progress * launchAlpha : 0f;
+            image.setOpacity(alpha, notificationLaunch != null || launchAlpha == 0f);
         }
     }
 
@@ -259,15 +318,52 @@ final class NcBackground {
         // 公共底图放在两页内容下面，横滑切页时两边继续共用同一张图。
         for (int i = 0; i < holder.getChildCount(); i++) {
             View child = holder.getChildAt(i);
-            if (child == notificationPanel || CONTROL_CENTER_WINDOW.equals(child.getClass().getName())) return i;
+            if (child == notificationPanel || isControlCenter(child)) return i;
         }
         return holder.getChildCount();
     }
 
+    static boolean isControlCenter(View view) {
+        return CONTROL_CENTER_WINDOW.equals(view.getClass().getName());
+    }
+
     private void removeLayer() {
-        BackgroundSurface image = layer.get();
+        BackgroundLayer image = layer.get();
         if (image != null && image.getParent() instanceof FrameLayout panel) panel.removeView(image);
         layer.clear();
+    }
+
+    private final class BackgroundLayer extends FrameLayout {
+        private final BackgroundSurface surface;
+
+        BackgroundLayer(Context context) {
+            super(context);
+            surface = new BackgroundSurface(context);
+            addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        }
+
+        void setImageDrawable(Drawable image) {
+            surface.setImageDrawable(image);
+            invalidate();
+        }
+
+        void setOpacity(float alpha, boolean launching) {
+            // 窗口下方的 SurfaceView 只会改变窗口打孔的透明度，窗口本身透明时底图仍可能全亮。
+            // 通知启动的半透明帧由普通 View 绘制；普通下拉和横滑继续用 Surface 给原生玻璃取样。
+            boolean drawExit = launching && alpha < 1f;
+            int surfaceVisibility = alpha > 0f && !drawExit ? View.VISIBLE : View.INVISIBLE;
+            setWillNotDraw(!drawExit && alpha != 1f);
+            if (surface.getVisibility() != surfaceVisibility) surface.setVisibility(surfaceVisibility);
+            if (surfaceVisibility == View.VISIBLE) surface.setAlpha(alpha);
+            setAlpha(drawExit ? alpha : 1f);
+            setVisibility(alpha > 0f ? View.VISIBLE : View.INVISIBLE);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            // Surface 创建并首次出帧前也有同一张底图，交接时不会露出空白帧。
+            if (surface.image != null) NcBackgroundImage.drawBackground(canvas, surface.image);
+        }
     }
 
     private final class BackgroundSurface extends SurfaceView implements SurfaceHolder.Callback {

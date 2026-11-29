@@ -303,14 +303,21 @@ public class SettingsActivity extends Activity {
         footer("点按滑块右侧的数值可恢复默认。修改即时生效，无需 root。");
     }
 
-    /** 系统液态玻璃：SystemUI 内除原子岛外的全部材质。全部为倍数，1.00 = 系统原值。 */
+    /** 系统液态玻璃与面板深色染色。 */
     private void buildSysGlass() {
         boolean cp = copyBanner("sysglass");
         heading("总开关", cp);
         Card c = card();
-        c.toggle("调节系统液态玻璃", "关闭后完全使用系统原版参数", "persist.land.sysglass", "1");
+        c.toggle("调节系统液态玻璃", "启用材质与背景模糊的倍数调节", "persist.land.sysglass", "1");
         c.toggle("排除其他系统弹窗", "指纹验证弹窗、小窗 / 分屏菜单、原子工作台入口等不在通知栏 / 控制中心 / 锁屏里的材质保持系统原样",
                 "persist.land.sysglass_excl_other", "1");
+
+        heading("深色玻璃", true);
+        c = card();
+        c.toggle("通知中心深色玻璃", null, PanelDarkGlass.NOTIFICATION_KEY, "0");
+        c.toggle("控制中心深色玻璃", null, PanelDarkGlass.CONTROL_KEY, "0");
+        c.slider("深色玻璃深浅（%）", "共用于已开启深色玻璃的面板", PanelDarkGlass.DEPTH_KEY,
+                PanelDarkGlass.DEFAULT_DEPTH, 0f, 100f, 1f, false, 0);
 
         heading("液态玻璃材质", true);
         c = card();
@@ -335,7 +342,7 @@ public class SettingsActivity extends Activity {
         c.slider("边缘高光强度", "倍数", "persist.land.sysglass_light", "1", 0f, 3f, 0.05f, false, 2);
         c.slider("边缘高光宽度", "倍数", "persist.land.sysglass_light_w", "1", 0f, 3f, 0.05f, false, 2);
 
-        footer("所有数值为相对系统原值的倍数，点按滑块右侧数值恢复 1.00。修改即时生效，无需 root。原子岛不受本页影响。");
+        footer("倍数类参数的 1.00 代表系统原值。点按滑块右侧数值可恢复默认。修改即时生效，无需 root。原子岛不受本页影响。");
     }
 
     /** 通知中心背景、顶部时间与日期。 */
