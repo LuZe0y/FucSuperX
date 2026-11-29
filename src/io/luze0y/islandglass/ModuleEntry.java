@@ -121,6 +121,11 @@ public class ModuleEntry extends XposedModule {
                 error("nc spacing install failed", t);
             }
             try {
+                new NcBackground(this).install(param.getClassLoader());
+            } catch (Throwable t) {
+                error("nc background install failed", t);
+            }
+            try {
                 new SbCapsule(this).install(param.getClassLoader()); // 状态栏网速 / 信号 / Wi-Fi / 电池合进玻璃胶囊
             } catch (Throwable t) {
                 error("sb capsule install failed", t);

@@ -5,14 +5,18 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -30,6 +34,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 
@@ -41,6 +46,7 @@ import java.lang.reflect.Method;
  */
 public class SettingsActivity extends Activity {
     private static final String TAG = "FucSuperX";
+    private static final int PICK_NC_BACKGROUND = 0x4e42;
     private static final PathInterpolator EASE_DOWN = new PathInterpolator(0.25f, 0.1f, 0.25f, 1f);
     private static final PathInterpolator EASE_UP = new PathInterpolator(0.33f, 0f, 0.67f, 1f);
     private static final PathInterpolator EASE_SWITCH = new PathInterpolator(0.2f, 0f, 0.1f, 1f);
@@ -56,6 +62,7 @@ public class SettingsActivity extends Activity {
     private FrameLayout bar;
     private View backBtn;
     private StatusBarPage statusBarPage;
+    private boolean importingBackground;
 
     private void palette() {
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -333,6 +340,7 @@ public class SettingsActivity extends Activity {
 
     /** 通知中心：顶部时间 / 日期的大小与位置，控制中心不受影响。 */
     private void buildNc() {
+        buildNcBackground();
         boolean cp = copyBanner("nc");
         heading("时间与日期", cp);
         Card c = card();
@@ -367,6 +375,111 @@ public class SettingsActivity extends Activity {
                 new String[]{"left", "right"}, new String[]{"左半屏", "右半屏"});
 
         footer("这些设置仅用于通知中心。点按滑块右侧数值可恢复默认。");
+    }
+
+    private void buildNcBackground() {
+        heading("背景", false);
+        Card card = card();
+        String[] modes = {NcBackgroundImage.SYSTEM, NcBackgroundImage.WALLPAPER, NcBackgroundImage.CUSTOM};
+        String[] labels = {"系统默认", "桌面壁纸", "自选图片"};
+        int selected = Math.max(0, indexOf(modes, Prop.get(NcBackgroundImage.MODE, NcBackgroundImage.SYSTEM)));
+        boolean hasImage = NcBackgroundImage.file(Prop.get(NcBackgroundImage.IMAGE, "")) != null;
+        TextView value = valueText();
+        value.setText(labels[selected]);
+        card.row("背景来源", null, withChevron(value), v -> {
+            if (importingBackground) return;
+            new DialogBuilder().setTitle("背景来源")
+                    .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                        dialog.dismiss();
+                        if (which == 2 && !hasImage) {
+                            pickNcBackground();
+                        } else if (setSetting(NcBackgroundImage.MODE, modes[which])) {
+                            rebuild();
+                        } else {
+                            toast(WRITE_FAIL);
+                        }
+                    }).setNegativeButton("取消", null).show();
+        });
+        if (selected == 1) footer("动态壁纸使用最近一次桌面画面，返回桌面时刷新。");
+        if (selected == 2) {
+            card.link("更换图片", "居中裁切并铺满通知中心", this::pickNcBackground);
+            card.link("清除自选图片", "恢复系统默认背景", this::clearNcBackground);
+        }
+    }
+
+    private void pickNcBackground() {
+        if (importingBackground) return;
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), PICK_NC_BACKGROUND);
+        } catch (android.content.ActivityNotFoundException e) {
+            toast("找不到系统图片选择器");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != PICK_NC_BACKGROUND || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        importingBackground = true;
+        NcBackgroundImage.IO.execute(() -> {
+            boolean saved = saveNcBackground(uri);
+            runOnUiThread(() -> {
+                importingBackground = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (saved) rebuild();
+                else toast("无法保存图片，请重试");
+            });
+        });
+    }
+
+    private boolean saveNcBackground(Uri uri) {
+        io.github.libxposed.service.XposedService service = Prop.service();
+        if (service == null) return false;
+        String id = java.util.UUID.randomUUID().toString().replace("-", "");
+        String file = NcBackgroundImage.file(id);
+        String previous = NcBackgroundImage.file(Prop.get(NcBackgroundImage.IMAGE, ""));
+        boolean saved = false;
+        try {
+            Bitmap bitmap = NcBackgroundImage.decode(ImageDecoder.createSource(getContentResolver(), uri));
+            try (ParcelFileDescriptor.AutoCloseOutputStream out =
+                         new ParcelFileDescriptor.AutoCloseOutputStream(service.openRemoteFile(file))) {
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new IOException("JPEG encode failed");
+            } finally {
+                bitmap.recycle();
+            }
+            saved = Prop.edit(e -> e.putString("nc_background_image", id)
+                    .putString("nc_background_mode", NcBackgroundImage.CUSTOM));
+            return saved;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "nc background import failed", e);
+            return false;
+        } finally {
+            String unused = saved ? previous : file;
+            if (unused != null) deleteNcBackground(service, unused);
+        }
+    }
+
+    private void clearNcBackground() {
+        if (importingBackground) return;
+        String file = NcBackgroundImage.file(Prop.get(NcBackgroundImage.IMAGE, ""));
+        io.github.libxposed.service.XposedService service = Prop.service();
+        if (service == null || !Prop.edit(e -> e.remove("nc_background_image")
+                .putString("nc_background_mode", NcBackgroundImage.SYSTEM))) {
+            toast(WRITE_FAIL);
+            return;
+        }
+        if (file != null) NcBackgroundImage.IO.execute(() -> deleteNcBackground(service, file));
+        rebuild();
+    }
+
+    private static void deleteNcBackground(io.github.libxposed.service.XposedService service, String file) {
+        try {
+            service.deleteRemoteFile(file);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "nc background cleanup failed", e);
+        }
     }
 
     private void buildNcTextGlass() {
