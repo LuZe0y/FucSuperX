@@ -9,12 +9,7 @@ import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
-import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -56,6 +51,10 @@ import java.util.Set;
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
 
+import static io.luze0y.islandglass.SbGlyph.NET_CELL;
+import static io.luze0y.islandglass.SbGlyph.NET_NONE;
+import static io.luze0y.islandglass.SbGlyph.NET_WIFI;
+
 /**
  * 状态栏液态玻璃胶囊（SystemUI 主进程，仅桌面 / 应用内的顶部状态栏 PhoneStatusBarView）。
  *
@@ -89,7 +88,7 @@ import io.github.libxposed.api.XposedModule;
  *     sb_capsule_speed 显示网速   sb_capsule_temp 显示电池温度
  *   sb_capsule_color 电量着色（充电绿 / 省电黄 / 低电红）           sb_capsule_text 文字大小倍数
  *   sb_capsule_h 玻璃长胶囊大小（高度）dp，中心对齐原子岛（不影响内容）   sb_capsule_ring 圆环高度 dp（最大 35）
- *   sb_capsule_style 圆环样式：1 圆环（底部信号点）/ 2 三层环 / 3 双侧点
+ *   sb_capsule_style 圆环样式：1 圆环（底部信号点）/ 2 三层环 / 3 双侧点 / 4 自定义
  *   sb_capsule_ring_w 电量环粗细倍数   sb_capsule_dot_w 信号点（三层环为信号环）粗细倍数（0.5~1.6）
  *   sb_capsule_tone auto / dark / light   sb_capsule_tint 底色浓度   sb_capsule_blur 模糊半径   sb_capsule_sat 饱和度
  *   sb_capsule_alpha 整体不透明度   sb_capsule_refr / _refr_r 折射强度 / 范围   sb_capsule_light / _light_w 边缘高光强度 / 宽度
@@ -107,15 +106,14 @@ final class SbCapsule {
     private static final String ACTION_DDS = "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED";
     private static final int CT = 2;
     private static final int TONE_DARK = 0x1C1C20, TONE_LIGHT = 0xF4F4F7;
-    private static final int GREEN = 0xFF34C759, AMBER = 0xFFFFB800, RED = 0xFFFF3B30, GOLD = 0xFFFFC83D;
-    private static final int NET_NONE = 0, NET_WIFI = 1, NET_CELL = 2;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final boolean DEBUG = false;
 
     private final XposedModule module;
     private volatile boolean on = true, glassOn = false, hideClock = false, showSpeed = true, showTemp = true, colorful = false;
     private volatile String tone = "auto";
-    private volatile int style = 1; // 圆环样式：1 圆环 / 2 三层环 / 3 双侧点
+    private int style = 1;
+    private SbGlyph.Layout layout;
     /** 内容（文字与圆环）区域高度 dp：固定，文字字号按它计算，与玻璃高度无关。 */
     private static final float CONTENT_DP = 40f;
     private volatile float hDp = 32, ringDp = 32, textK = 1f, ringWK = 1f, dotK = 1f;
@@ -165,8 +163,10 @@ final class SbCapsule {
         load();
         Conf.subscribe(k -> {
             if (k != null && k.startsWith("sb_capsule")) { // 参数包开关切换时以代表键 sb_capsule_tint 通知
-                load();
-                MAIN.post(this::refresh);
+                MAIN.post(() -> {
+                    load();
+                    refresh();
+                });
             }
         });
         mSetMaterial = View.class.getMethod("setMaterial", int.class, int.class);
@@ -266,8 +266,8 @@ final class SbCapsule {
         colorful = flag("sb_capsule_color", false);
         String t = Conf.get("persist.land.sb_capsule_tone", "auto").trim();
         tone = "dark".equals(t) || "light".equals(t) ? t : "auto";
-        String sty = Conf.get("persist.land.sb_capsule_style", "1").trim();
-        style = "2".equals(sty) ? 2 : "3".equals(sty) ? 3 : 1;
+        style = SbGlyph.style(Conf.get("persist.land.sb_capsule_style", "1"));
+        layout = style == 4 ? SbGlyph.Layout.read(Conf::get) : null;
         hDp = num("sb_capsule_h", 32f, 20f, 48f);
         ringDp = num("sb_capsule_ring", 32f, 16f, 35f);
         textK = num("sb_capsule_text", 1f, 0.6f, 1.4f);
@@ -288,12 +288,7 @@ final class SbCapsule {
     }
 
     private static float num(String key, float def, float min, float max) {
-        try {
-            float v = Float.parseFloat(Conf.get("persist.land." + key, String.valueOf(def)).trim());
-            return Float.isNaN(v) ? def : Math.max(min, Math.min(max, v));
-        } catch (Throwable t) {
-            return def;
-        }
+        return SbGlyph.number(Conf.get("persist.land." + key, String.valueOf(def)), def, min, max);
     }
 
     private boolean lightTone() {
@@ -513,10 +508,6 @@ final class SbCapsule {
         return Math.round(dp * v.getResources().getDisplayMetrics().density);
     }
 
-    private static int withAlpha(int c, float a) {
-        return (Math.round(Color.alpha(c) * a) << 24) | (c & 0xFFFFFF);
-    }
-
     // ---------------- 玻璃背景 ----------------
 
     /** 垫在整个状态栏下面的玻璃长胶囊（横向铺满屏幕，左右各留 6dp，竖直中心对齐原子岛）。 */
@@ -727,13 +718,9 @@ final class SbCapsule {
     // ---------------- 自绘内容 ----------------
 
     private final class Cap extends View {
-        private final Paint pTime = new Paint(Paint.ANTI_ALIAS_FLAG), pSmall = new Paint(Paint.ANTI_ALIAS_FLAG),
-                pNum = new Paint(Paint.ANTI_ALIAS_FLAG), pType = new Paint(Paint.ANTI_ALIAS_FLAG),
-                pStroke = new Paint(Paint.ANTI_ALIAS_FLAG), pFill = new Paint(Paint.ANTI_ALIAS_FLAG),
-                pClear = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Rect bounds = new Rect();
-        private final RectF oval = new RectF();
-        private final Path path = new Path();
+        private final SbReadouts readouts = new SbReadouts();
+        private final SbGlyph glyph = new SbGlyph();
+        private final SbGlyph.Data glyphData = new SbGlyph.Data();
 
         // 显示的数据
         private String time = "", speed = "0 B/s", temp = "";
@@ -747,17 +734,12 @@ final class SbCapsule {
         private int wifi2 = -1; // 副 Wi-Fi 信号格数，没有副 Wi-Fi 时为 -1
 
         // 几何（本视图坐标）。左侧文字区自然宽度 Lw（含内边距与到圆环的间距），圆环区宽度 Rw（不缩放）
-        private float H, padL, leftW, gapL, sw, sd, r,ringPadL, ringPadR, Lw, Rw, capTime, capSmall, capNum;
+        private float H, padL, ringPadL, ringPadR, Lw, Rw;
         float visW;            // 实际宽度 = Rw + Lw（始终按自然宽度，不缩放）
 
         /** 第一个可见内容（文字，没有文字时为圆环）左端 x（本视图坐标）：原子岛挤压时贴着它推。 */
         float contentLeft() {
             return Lw > 0 ? padL : ringPadL;
-        }
-
-        /** 圆环中心 x（本视图坐标）。 */
-        float ringCx() {
-            return visW - ringPadR - sw / 2f - r;
         }
 
         // 网速采样
@@ -917,21 +899,6 @@ final class SbCapsule {
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             setClickable(false);
             setFocusable(false);
-            Typeface base = Typeface.create("sans-serif", Typeface.NORMAL);
-            pTime.setTypeface(Typeface.create(base, 500, false));
-            pSmall.setTypeface(Typeface.create(base, 600, false));
-            pNum.setTypeface(Typeface.create(base, 700, false));
-            pType.setTypeface(Typeface.create(base, 700, false));
-            for (Paint p : new Paint[]{pTime, pSmall, pNum}) p.setFontFeatureSettings("tnum");
-            pTime.setTextAlign(Paint.Align.CENTER);
-            pNum.setTextAlign(Paint.Align.LEFT);
-            pType.setTextAlign(Paint.Align.CENTER);
-            pStroke.setStyle(Paint.Style.STROKE);
-            pStroke.setStrokeCap(Paint.Cap.ROUND);
-            pFill.setStyle(Paint.Style.FILL);
-            pClear.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
-            pClear.setStyle(Paint.Style.FILL_AND_STROKE);
-            pClear.setStrokeJoin(Paint.Join.ROUND);
         }
 
         // ---------- 生命周期与数据源 ----------
@@ -1186,75 +1153,16 @@ final class SbCapsule {
 
         // ---------- 几何 ----------
 
-        private float cap(Paint p) {
-            p.getTextBounds("8", 0, 1, bounds);
-            return bounds.height();
-        }
-
-        private boolean showTime() {
-            return hideClock; // 左侧保留系统时钟时胶囊里不再显示时间
-        }
-
-        private boolean topRow() {
-            return showSpeed || showTemp;
-        }
-
-        private float rowGap() {
-            return H * 0.1f;
-        }
-
-        /** 左侧各行的总高度。 */
-        private float stackH() {
-            if (showTime()) return (topRow() ? capSmall + rowGap() : 0) + capTime;
-            if (showSpeed && showTemp) return 2 * capSmall + rowGap();
-            return topRow() ? capSmall : 0;
-        }
-
-        /**
-         * 按内容高度（固定，与玻璃高度无关）计算字号与各区宽度；圆环按独立的圆环高度。
-         * 宽度只取决于预留的最宽字形，数据变化不会改变胶囊宽度。
-         */
         private void geom(int h) {
             H = h;
-            float k = textK;
-            boolean tm = showTime(), both = showSpeed && showTemp;
-            pTime.setTextSize(H * (topRow() ? 0.5f : 0.6f) * k);
-            pSmall.setTextSize(H * (tm ? 0.23f : both ? 0.27f : 0.32f) * k);
-            // 圆环（含顶部电量数字、线宽、信号点）只随圆环高度缩放
-            float D = Math.min(px(this, ringDp), H);
-            pNum.setTextSize(D * 0.245f);
-            capTime = cap(pTime);
-            capSmall = cap(pSmall);
-            capNum = cap(pNum);
-            float maxStack = H * (tm ? (topRow() ? 0.74f : 0.62f) : both ? 0.7f : 0.42f), stack = stackH();
-            if (stack > maxStack) {
-                float f = maxStack / stack;
-                pTime.setTextSize(pTime.getTextSize() * f);
-                pSmall.setTextSize(pSmall.getTextSize() * f);
-                capTime = cap(pTime);
-                capSmall = cap(pSmall);
-            }
-            if (capNum > D * 0.22f) {
-                pNum.setTextSize(pNum.getTextSize() * D * 0.22f / capNum);
-                capNum = cap(pNum);
-            }
-            float timeW = tm ? pTime.measureText("88:88") : 0;
-            float speedW = showSpeed ? pSmall.measureText("888 KB/s") : 0;
-            float tempW = showTemp ? pSmall.measureText("88.8°C") : 0;
-            float topW = tm ? speedW + tempW + (both ? H * 0.12f : 0) : Math.max(speedW, tempW);
-            leftW = Math.max(timeW, topW);
-            boolean empty = leftW <= 0;
-            // 左侧其他图标 / 原子岛、文字、圆环之间几乎紧挨
+            readouts.configure(H, textK, hideClock, showSpeed, showTemp);
+            glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout);
+            boolean empty = readouts.width() <= 0f;
             padL = empty ? 0 : H * 0.1f;
-            gapL = empty ? 0 : H * 0.06f;
-            sw = D * 0.068f * ringWK; // 电量环线宽
-            sd = D * 0.068f * dotK;   // 信号点 / 信号环的基准粗细
-            // 数字压在圆环顶上：数字上沿不超出内容区
-            r = Math.min(D / 2f - sw / 2f, H / 2f - capNum * 0.56f);
-            ringPadR = H * 0.12f; // 圆环右边的留白
             ringPadL = empty ? H * 0.1f : 0;
-            Rw = ringPadL + 2 * r + sw + ringPadR;
-            Lw = empty ? 0 : padL + leftW + gapL;
+            ringPadR = H * 0.12f;
+            Lw = empty ? 0 : padL + readouts.width() + H * 0.06f;
+            Rw = ringPadL + glyph.width() + ringPadR;
         }
 
         @Override
@@ -1276,71 +1184,22 @@ final class SbCapsule {
         @Override
         protected void onDraw(Canvas c) {
             if (!on || H <= 0) return;
-            int sc = c.saveLayer(0, 0, getWidth(), getHeight(), null);
-            if (Lw > 0) drawLeft(c);
-            drawRing(c, withAlpha(fg, 0.3f));
-            c.restoreToCount(sc);
-        }
-
-        /** 左侧文字区（本地坐标：0 ~ Lw）。 */
-        private void drawLeft(Canvas c) {
-            pTime.setColor(fg);
-            pSmall.setColor(fg);
-            // 全部靠右对齐，紧贴圆环
-            float x1 = padL + leftW;
-            float y = (H - stackH()) / 2f;
-            pSmall.setTextAlign(Paint.Align.RIGHT);
-            pTime.setTextAlign(Paint.Align.RIGHT);
-            if (!showTime()) { // 只有网速 / 温度：上下两行（或一行）
-                if (showSpeed) {
-                    y += capSmall;
-                    c.drawText(fitted(speed, leftW), x1, y, pSmall);
-                    pSmall.setTextSize(pSmallSize);
-                    y += rowGap();
-                }
-                if (showTemp) c.drawText(temp, x1, y + capSmall, pSmall);
-                return;
+            if (Lw > 0) readouts.draw(c, padL + readouts.width(), H / 2f, time, speed, temp, fg);
+            glyphData.level = level;
+            glyphData.charging = charging;
+            glyphData.quick = quick;
+            glyphData.powerSave = powerSave;
+            glyphData.airplane = airplane;
+            glyphData.net = net;
+            glyphData.wifiArcs = wifiArcs;
+            glyphData.wifi2 = wifi2;
+            glyphData.cellType = airplane ? "" : cellType();
+            glyphData.simCount = airplane ? 0 : sims.size();
+            for (int i = 0; i < glyphData.simCount; i++) {
+                Sim sim = sims.get(i);
+                glyphData.signal[i] = sim.inService ? sim.lv : 0;
             }
-            if (topRow()) {
-                float base = y + capSmall;
-                if (showSpeed && showTemp) {
-                    // 温度贴右；网速紧挨在温度左边，字符串比预留的更宽（如 8.88 MB/s）时只压缩网速
-                    float tw = pSmall.measureText(temp), g = H * 0.12f;
-                    c.drawText(temp, x1, base, pSmall);
-                    c.drawText(fitted(speed, leftW - tw - g), x1 - tw - g, base, pSmall);
-                    pSmall.setTextSize(pSmallSize);
-                } else {
-                    c.drawText(showSpeed ? fitted(speed, leftW) : temp, x1, base, pSmall);
-                    pSmall.setTextSize(pSmallSize);
-                }
-                y = base + rowGap();
-            }
-            c.drawText(time, x1, y + capTime, pTime);
-        }
-
-        private float pSmallSize;
-
-        /** 文字超出 room 时临时缩小 pSmall 字号（调用方画完后恢复为 pSmallSize）。 */
-        private String fitted(String s, float room) {
-            pSmallSize = pSmall.getTextSize();
-            float w = pSmall.measureText(s);
-            if (w > room && room > 0) pSmall.setTextSize(pSmallSize * room / w);
-            return s;
-        }
-
-        private int litColor() {
-            if (!colorful) return fg;
-            if (charging) return GREEN;
-            if (powerSave) return AMBER;
-            if (level >= 0 && level <= 20) return RED;
-            return fg;
-        }
-
-        /** 圆环样式：1 圆环（底部信号点）/ 2 三层环（电量环内两圈信号环）/ 3 双侧点（信号点分列两侧）。 */
-        private void drawRing(Canvas c, int track) {
-            if (style == 2) drawRing2(c, track);
-            else if (style == 3) drawRing3(c, track);
-            else drawRing1(c, track);
+            glyph.draw(c, visW - ringPadR - glyph.width() / 2f, H / 2f, glyphData, fg, colorful);
         }
 
         /** 当前数据卡的网络制式（4G / 5G 等），没有时为空串。 */
@@ -1351,320 +1210,6 @@ final class SbCapsule {
             return t;
         }
 
-        /** 只有连着 Wi-Fi 时才显示副 Wi-Fi。 */
-        private boolean dualWifi() {
-            return net == NET_WIFI && wifi2 >= 0;
-        }
-
-        private void fillPlane(Canvas c, float x, float y, float w, float h) {
-            planePath(x, y, w, h);
-            pFill.setColor(fg);
-            c.drawPath(path, pFill);
-        }
-
-        /**
-         * 样式 2：第一层电量环（15° 起顺时针经底部到 230°），里面第二 / 三层为卡 1 / 卡 2 的信号环（84°~219°，每环 4 段，
-         * 自下而上 1→4 格）；主图标在圆心右上，副 Wi-Fi 压在右上开口。尺寸见 docs/design/ring_style2_t4。
-         */
-        private void drawRing2(Canvas c, int track) {
-            float cx = ringCx(), cy = H / 2f, D = 2f * r + sw;
-            oval.set(cx - r, cy - r, cx + r, cy + r);
-            pStroke.setStrokeWidth(sw);
-            float s = 15f, e = 230f;
-            arc(c, s, e, track);
-            if (level > 0) arc(c, s, s + (e - s) * Math.min(1f, level / 100f), litColor());
-            drawNumber(c, cx, cy - r);
-
-            float iy = cy - D * 0.026f;
-            if (net == NET_WIFI) {
-                wifiAt(c, cx + D * 0.152f, iy, D * 0.44f, 0.18f, wifiArcs, track);
-            } else if (net == NET_CELL) {
-                String t = cellType();
-                if (!t.isEmpty()) typeAt(c, t, cx + D * 0.126f, iy, D * 0.429f, 0.92f, D * 0.5f);
-            } else if (airplane) {
-                float w = D * 0.535f, h = D * 0.48f;
-                fillPlane(c, cx + D * 0.029f - w / 2f, cy - D * 0.032f - h / 2f, w, h);
-            } // Wi-Fi 与移动数据都没有连接：留空
-            if (dualWifi()) wifiAt(c, cx + D * 0.35f, cy - D * 0.33f, D * 0.15f, 0.18f, wifi2, track);
-
-            if (airplane) { // 飞行模式不画信号环；连着 Wi-Fi 时小飞机放在左下
-                if (net == NET_WIFI) {
-                    float ps = D * 0.24f;
-                    fillPlane(c, cx - D * 0.165f - ps / 2f, cy + D * 0.171f - ps / 2f, ps, ps);
-                }
-                return;
-            }
-            float ssw = sd * 0.85f, gap = D * 0.068f * 0.35f;
-            float r1 = r - sw / 2f - gap - ssw / 2f, r2 = r1 - ssw - gap;
-            pStroke.setStrokeWidth(ssw);
-            for (int i = 0; i < Math.min(2, sims.size()); i++) {
-                Sim m = sims.get(i);
-                float rr = i == 0 ? r1 : r2;
-                int lv = m.inService ? m.lv : 0;
-                oval.set(cx - rr, cy - rr, cx + rr, cy + rr);
-                float g = (float) Math.toDegrees(ssw * 1.6f / rr); // 段间可见空隙 0.6 × 线宽（圆头各伸出半个线宽）
-                float seg = (219f - 84f - 3f * g) / 4f;
-                for (int k = 0; k < 4; k++) {
-                    float a0 = 84f + k * (seg + g);
-                    arc(c, a0, a0 + seg, k < lv ? fg : track);
-                }
-            }
-            pStroke.setStrokeWidth(sw);
-        }
-
-        /**
-         * 样式 3：电量圆环只在顶部为电量数字留缺口；两组信号点排成左右对称的括号形（左卡 1、右卡 2）。
-         * 双 Wi-Fi 时副 Wi-Fi 在主 Wi-Fi 正下方、大小为主图标 1/3，两者整体竖直居中；飞行模式 + Wi-Fi 对角对称
-         * （有副 Wi-Fi 时同样挂在主图标下方）。尺寸见 docs/design/ring_style3_t4。
-         */
-        private void drawRing3(Canvas c, int track) {
-            float cx = ringCx(), cy = H / 2f, D = 2f * r + sw;
-            float g = arcGap();
-            float s = 270f + g, e = 630f - g;
-            oval.set(cx - r, cy - r, cx + r, cy + r);
-            pStroke.setStrokeWidth(sw);
-            arc(c, s, e, track);
-            if (level > 0) arc(c, s, s + (e - s) * Math.min(1f, level / 100f), litColor());
-            drawNumber(c, cx, cy - r);
-
-            boolean two = dualWifi();
-            float a3 = D * 0.3125f;
-            if (net == NET_WIFI) {
-                // 副 Wi-Fi 在主 Wi-Fi 正下方，大小为主图标的 1/2（wifiAt 图标高度 = size，中心在 iy）。
-                // 主图标保持单 Wi-Fi 时的位置（圆心），副图标往下挂，避开顶部电量数字
-                float ms = a3, ss = ms / 2f, gap = ms * 0.11f;
-                float mx = cx, my = cy;
-                if (airplane) { // 飞行模式 + Wi-Fi：主图标右上、飞机左下，对角对称
-                    mx = cx + D * 0.108f;
-                    my = cy - D * 0.108f;
-                }
-                wifiAt(c, mx, my, ms, 0.2f, wifiArcs, track);
-                if (two) wifiAt(c, mx, my + ms / 2f + gap + ss / 2f, ss, 0.2f, wifi2, track);
-                if (airplane) {
-                    float ps = 0.25f * D;
-                    // 有副 Wi-Fi 时飞机再往左让一点，避免和副图标左端相碰
-                    float px = cx - (two ? 0.135f : 0.108f) * D, py = cy + 0.108f * D;
-                    fillPlane(c, px - ps / 2f, py - ps / 2f, ps, ps);
-                }
-            } else if (net == NET_CELL) {
-                String t = cellType();
-                if (!t.isEmpty()) typeAt(c, t, cx, cy, D * 0.282f, 1f, D * 0.5f);
-            } else if (airplane) {
-                float ps = a3 * 1.15f;
-                fillPlane(c, cx - ps / 2f, cy - ps / 2f, ps, ps);
-            } // Wi-Fi 与移动数据都没有连接：留空
-            if (airplane) return; // 飞行模式不画信号点
-
-            float dot = sd * 1.31f, da =D * 0.456f, de = D * 0.1125f;
-            float[] ang = {34.5f, 11.5f, -11.5f, -34.5f}; // 自下而上 1→4 格
-            for (int i = 0; i < Math.min(2, sims.size()); i++) {
-                Sim m = sims.get(i);
-                int lv = m.inService ? m.lv : 0;
-                float ccx = cx + (i == 0 ? de : -de); // 左组弧心在右、右组弧心在左，呈括号形
-                for (int k = 0; k < 4; k++) {
-                    double t = Math.toRadians(i == 0 ? 180f - ang[k] : ang[k]);
-                    pFill.setColor(k < lv ? fg : track);
-                    c.drawCircle(ccx + da * (float) Math.cos(t), cy + da * (float) Math.sin(t), dot / 2f, pFill);
-                }
-            }
-        }
-
-        /** Wi-Fi 图标：扇形 + 两道弧，中心 (ix, iy)，size 为最外弧半径，线宽 size × wsK。 */
-        private void wifiAt(Canvas c, float ix, float iy, float size, float wsK, int arcs, int track) {
-            float ws = size * wsK, oy = iy + size * 0.5f;
-            float a1 = size * 0.34f, a2 = size * 0.66f - ws / 2f, a3c = size - ws / 2f;
-            path.reset();
-            path.moveTo(ix, oy);
-            oval.set(ix - a1, oy - a1, ix + a1, oy + a1);
-            path.arcTo(oval, 225f, 90f);
-            path.close();
-            pFill.setColor(arcs >= 1 ? fg : track);
-            c.drawPath(path, pFill);
-            pStroke.setStrokeWidth(ws);
-            oval.set(ix - a2, oy - a2, ix + a2, oy + a2);
-            arc(c, 225f, 315f, arcs >= 2 ? fg : track);
-            oval.set(ix - a3c, oy - a3c, ix + a3c, oy + a3c);
-            arc(c, 225f, 315f, arcs >= 3 ? fg : track);
-            pStroke.setStrokeWidth(sw);
-        }
-
-        /** 网络制式文字，以 (x, y) 为中心；宽度超过 maxW 时缩小字号。 */
-        private void typeAt(Canvas c, String t, float x, float y, float size, float scaleX, float maxW) {
-            pType.setTextSize(size);
-            pType.setTextScaleX(scaleX);
-            float w = pType.measureText(t);
-            if (w > maxW && w > 0) pType.setTextSize(size * maxW / w);
-            pType.getTextBounds(t, 0, t.length(), bounds);
-            pType.setColor(fg);
-            c.drawText(t, x, y + bounds.height() / 2f, pType);
-            pType.setTextScaleX(1f);
-        }
-
-        /**
-         * 电量数字 + 充电闪电，字形竖直中心在 numCy。圆环在数字两侧的缺口由 {@link #arcGap} 留出（环端为圆头），
-         * 这里不再用 CLEAR 抠字形外轮廓——那样环端会被切成字形的形状，不圆滑。
-         */
-        private void drawNumber(Canvas c, float cx, float numCy) {
-            String num = level < 0 ? "" : String.valueOf(level);
-            if (!num.isEmpty()) {
-                float numW = pNum.measureText(num);
-                float boltH = capNum * 1.2f, boltW = boltH * 0.6f, boltGap = capNum * 0.16f;
-                float boltsW = !charging ? 0 : quick ? boltW * 1.55f : boltW;
-                float groupW = numW + (charging ? boltGap + boltsW : 0);
-                float x = cx - groupW / 2f, base = numCy + capNum / 2f;
-                float bx = x + numW + boltGap, by = numCy - boltH / 2f, bx2 = bx + boltW * 0.55f;
-                pNum.setColor(fg);
-                c.drawText(num, x, base, pNum);
-                if (charging) {
-                    pFill.setColor(colorful ? GREEN : fg);
-                    boltPath(bx, by, boltW, boltH);
-                    c.drawPath(path, pFill);
-                    if (quick) { // 快充第二个闪电：金色
-                        pFill.setColor(GOLD);
-                        boltPath(bx2, by, boltW, boltH);
-                        c.drawPath(path, pFill);
-                    }
-                }
-            }
-        }
-
-        /** 电量数字 + 充电闪电的总宽度（没有电量时为 0）。 */
-        private float numGroupW() {
-            if (level < 0) return 0f;
-            float numW = pNum.measureText(String.valueOf(level));
-            float boltH = capNum * 1.2f, boltW = boltH * 0.6f, boltGap = capNum * 0.16f;
-            float boltsW = !charging ? 0 : quick ? boltW * 1.55f : boltW;
-            return numW + (charging ? boltGap + boltsW : 0);
-        }
-
-        /** 样式 1：整圈电量（底部留缺口放信号点），顶部电量数字压在环上，环内为当前网络。 */
-        private void drawRing1(Canvas c, int track) {
-            float cx = ringCx(), cy = H / 2f;
-            int lit = litColor();
-
-            // 底部：信号点，每张卡一排，压在圆环底部的缺口里
-            int rows = airplane ? 0 : sims.size();
-            float dot = sd, step = dot * 1.8f, rowD = dot * 1.05f;
-            // 信号点上移：两排时最下面一排的下沿与圆环外沿齐平；一排时下沿落在圆环中线
-            float dotY = rows == 2 ? cy + r + sw / 2f - rowD - dot / 2f : cy + r - dot / 2f;
-            // 飞行模式：连着 Wi-Fi 时飞机放在信号点位置、环内照常画 Wi-Fi；没有 Wi-Fi 时飞机放进环中心
-            float rin = r - sw * 1.3f;
-            boolean planeBottom = airplane && net == NET_WIFI;
-            float plane = planeBottom ? sw * 4.4f : rin * 1.45f;
-            float gb = planeBottom ? deg((plane * 0.5f + sw * 0.9f) / r)
-                    : rows == 0 ? 20f : deg((1.5f * step + dot / 2f + sw * 1.3f) / r);
-
-            // 外圈：整圈（除底部缺口、顶部电量数字缺口）表示电量
-            float s = 90f + gb, e = 450f - gb;
-            oval.set(cx - r, cy - r, cx + r, cy + r);
-            pStroke.setStrokeWidth(sw);
-            gapArc(c, s, e, 270f, arcGap(), level <= 0 ? 0f : Math.min(1f, level / 100f), track, lit);
-
-            drawNumber(c, cx, cy - r);
-
-            // 环内：当前网络
-            float ri = r - sw * 1.3f;
-            if (net == NET_CELL) {
-                String t = "";
-                for (Sim m : sims) if (m.subId == dds) t = m.type;
-                if (t.isEmpty() && !sims.isEmpty()) t = sims.get(0).type;
-                if (!t.isEmpty()) drawType(c, t, cx, cy, ri);
-            } else if (net == NET_WIFI) {
-                drawWifi(c, cx, cy, ri, wifiArcs, track);
-            } else if (airplane) {
-                pFill.setColor(fg);
-                planePath(cx - plane / 2f, cy - plane / 2f, plane);
-                c.drawPath(path, pFill);
-            } // Wi-Fi 与移动数据都没有连接：环内留空
-
-            if (planeBottom) { // 下沿与圆环外沿齐平
-                pFill.setColor(fg);
-                planePath(cx - plane / 2f, cy + r + sw / 2f - plane, plane);
-                c.drawPath(path, pFill);
-            }
-            for (int row = 0; row < rows; row++) {
-                Sim m = sims.get(row);
-                float y = dotY + (rows == 2 ? (row == 0 ? -rowD : rowD) : 0f);
-                int on = m.inService ? m.lv : 0;
-                for (int i = 0; i < 4; i++) {
-                    pFill.setColor(i < on ? fg : track);
-                    c.drawCircle(cx + (i - 1.5f) * step, y, dot / 2f, pFill);
-                }
-            }
-        }
-
-        /** 机头朝上的飞机（边长 s 的正方形内）。 */
-        private void planePath(float x, float y, float s) {
-            planePath(x, y, s, s);
-        }
-
-        /** 机头朝上的飞机（宽 w、高 h 的矩形内）。 */
-        private void planePath(float x, float y, float w, float h) {
-            float[] p = {0.50f, 0.00f, 0.57f, 0.07f, 0.57f, 0.37f, 0.98f, 0.60f, 0.98f, 0.71f, 0.57f, 0.57f,
-                    0.57f, 0.80f, 0.71f, 0.90f, 0.71f, 0.98f, 0.50f, 0.92f, 0.29f, 0.98f, 0.29f, 0.90f,
-                    0.43f, 0.80f, 0.43f, 0.57f, 0.02f, 0.71f, 0.02f, 0.60f, 0.43f, 0.37f, 0.43f, 0.07f};
-            path.reset();
-            path.moveTo(x + p[0] * w, y + p[1] * h);
-            for (int i = 2; i < p.length; i += 2) path.lineTo(x + p[i] * w, y + p[i + 1] * h);
-            path.close();
-        }
-
-        private float deg(float sin) {
-            return (float) Math.toDegrees(Math.asin(Math.max(0f, Math.min(1f, sin))));
-        }
-
-        private void arc(Canvas c, float from, float to, int color) {
-            if (to - from < 0.5f) return;
-            pStroke.setColor(color);
-            c.drawArc(oval, from, to - from, false, pStroke);
-        }
-
-        /**
-         * 顶部电量数字两侧给圆环留的半缺口角度（度）：数字半宽 + 1.2 倍线宽，圆头伸出半个线宽后仍留约 0.7 倍线宽空隙。
-         * 没有电量数字时为 0（不留缺口）。
-         */
-        private float arcGap() {
-            if (level < 0) return 0f;
-            return deg((numGroupW() / 2f + sw * 1.2f) / r);
-        }
-
-        /**
-         * 在 [s, e] 上画圆环，并在 mid ± half 处断开（两端都是圆头）。电量按可见长度换算，
-         * 点亮部分从 s 起，越过缺口后接着在另一段继续。
-         */
-        private void gapArc(Canvas c, float s, float e, float mid, float half, float frac, int track, int lit) {
-            boolean gap = half > 0f && mid - half > s && mid + half < e;
-            float vis = gap ? (e - s) - 2f * half : e - s;
-            float p = s + vis * frac;
-            if (gap && p > mid - half) p += 2f * half;
-            float[][] segs = gap ? new float[][]{{s, mid - half}, {mid + half, e}} : new float[][]{{s, e}};
-            for (float[] g : segs) {
-                arc(c, g[0], g[1], track);
-                if (frac > 0f) arc(c, g[0], Math.min(g[1], p), lit);
-            }
-        }
-
-        private void boltPath(float x, float y, float w, float h) {
-            float[] pts = {0.62f, 0f, 0.05f, 0.58f, 0.44f, 0.58f, 0.36f, 1f, 0.95f, 0.40f, 0.56f, 0.40f};
-            path.reset();
-            path.moveTo(x + pts[0] * w, y + pts[1] * h);
-            for (int i = 2; i < pts.length; i += 2) path.lineTo(x + pts[i] * w, y + pts[i + 1] * h);
-            path.close();
-        }
-
-        /** Wi-Fi：扇形 + 两道弧，按信号点亮；arcs = 0 时全部暗色（无网络）。 */
-        private void drawWifi(Canvas c, float cx, float cy, float ri, int arcs, int track) {
-            wifiAt(c, cx, cy, ri * 1.3f / 1.414f, 0.2f, arcs, track);
-        }
-
-        private void drawType(Canvas c, String t, float cx, float cy, float ri) {
-            pType.setTextSize(100f);
-            float w100 = pType.measureText(t);
-            pType.setTextSize(Math.min(ri * 0.95f, 100f * ri * 1.55f / Math.max(1f, w100)));
-            pType.getTextBounds(t, 0, t.length(), bounds);
-            pType.setColor(fg);
-            c.drawText(t, cx, cy + bounds.height() / 2f, pType);
-        }
     }
 
     // ---------------- 工具 ----------------

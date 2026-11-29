@@ -1,0 +1,111 @@
+package io.luze0y.islandglass;
+
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+
+/** 时间、网速和温度的测量与绘制，供实际状态栏和设置预览共用。 */
+final class SbReadouts {
+    private final Paint clockPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint smallPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Rect bounds = new Rect();
+    private float height, width, clockHeight, smallHeight;
+    private boolean showClock, showSpeed, showTemp;
+
+    SbReadouts() {
+        Typeface sans = Typeface.create("sans-serif", Typeface.NORMAL);
+        clockPaint.setTypeface(Typeface.create(sans, 500, false));
+        smallPaint.setTypeface(Typeface.create(sans, 600, false));
+        for (Paint paint : new Paint[]{clockPaint, smallPaint}) {
+            paint.setFontFeatureSettings("tnum");
+            paint.setTextAlign(Paint.Align.RIGHT);
+        }
+    }
+
+    void configure(float height, float scale, boolean clock, boolean speed, boolean temp) {
+        this.height = height;
+        showClock = clock;
+        showSpeed = speed;
+        showTemp = temp;
+        boolean both = speed && temp;
+        clockPaint.setTextSize(height * (hasSmallText() ? 0.5f : 0.6f) * scale);
+        smallPaint.setTextSize(height * (clock ? 0.23f : both ? 0.27f : 0.32f) * scale);
+        clockHeight = capHeight(clockPaint);
+        smallHeight = capHeight(smallPaint);
+        float maxStack = height * (clock ? (hasSmallText() ? 0.74f : 0.62f) : both ? 0.7f : 0.42f);
+        float stack = stackHeight();
+        if (stack > maxStack) {
+            float fit = maxStack / stack;
+            clockPaint.setTextSize(clockPaint.getTextSize() * fit);
+            smallPaint.setTextSize(smallPaint.getTextSize() * fit);
+            clockHeight = capHeight(clockPaint);
+            smallHeight = capHeight(smallPaint);
+        }
+        float clockWidth = clock ? clockPaint.measureText("88:88") : 0;
+        float speedWidth = speed ? smallPaint.measureText("888 KB/s") : 0;
+        float tempWidth = temp ? smallPaint.measureText("88.8°C") : 0;
+        float smallWidth = clock ? speedWidth + tempWidth + (both ? height * 0.12f : 0)
+                : Math.max(speedWidth, tempWidth);
+        width = Math.max(clockWidth, smallWidth);
+    }
+
+    float width() {
+        return width;
+    }
+
+    void draw(Canvas canvas, float right, float centerY, String time, String speed, String temp, int color) {
+        clockPaint.setColor(color);
+        smallPaint.setColor(color);
+        float y = centerY - stackHeight() / 2f;
+        if (!showClock) {
+            if (showSpeed) {
+                y += smallHeight;
+                drawFitted(canvas, speed, right, y, width);
+                y += rowGap();
+            }
+            if (showTemp) canvas.drawText(temp, right, y + smallHeight, smallPaint);
+            return;
+        }
+        if (hasSmallText()) {
+            float baseline = y + smallHeight;
+            if (showSpeed && showTemp) {
+                float offset = smallPaint.measureText(temp) + height * 0.12f;
+                canvas.drawText(temp, right, baseline, smallPaint);
+                drawFitted(canvas, speed, right - offset, baseline, width - offset);
+            } else {
+                drawFitted(canvas, showSpeed ? speed : temp, right, baseline, width);
+            }
+            y = baseline + rowGap();
+        }
+        canvas.drawText(time, right, y + clockHeight, clockPaint);
+    }
+
+    private void drawFitted(Canvas canvas, String text, float x, float y, float room) {
+        if (room <= 0f) return;
+        float original = smallPaint.getTextSize();
+        float measured = smallPaint.measureText(text);
+        if (measured > room) smallPaint.setTextSize(original * room / measured);
+        canvas.drawText(text, x, y, smallPaint);
+        smallPaint.setTextSize(original);
+    }
+
+    private float capHeight(Paint paint) {
+        paint.getTextBounds("8", 0, 1, bounds);
+        return bounds.height();
+    }
+
+    private boolean hasSmallText() {
+        return showSpeed || showTemp;
+    }
+
+    private float rowGap() {
+        return height * 0.1f;
+    }
+
+    private float stackHeight() {
+        if (showClock) return (hasSmallText() ? smallHeight + rowGap() : 0) + clockHeight;
+        if (showSpeed && showTemp) return 2 * smallHeight + rowGap();
+        return hasSmallText() ? smallHeight : 0;
+    }
+}

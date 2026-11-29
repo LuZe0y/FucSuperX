@@ -57,6 +57,8 @@ final class Pack {
                     {"sb_capsule_clock_hide", "0"}, {"sb_capsule_speed", "1"}, {"sb_capsule_temp", "1"},
                     {"sb_capsule_color", "0"}, {"sb_capsule_text", "1"}, {"sb_capsule_bg", "0"},
                     {"sb_capsule_style", "1"}, {"sb_capsule_ring_w", "1"}, {"sb_capsule_dot_w", "1"},
+                    {"sb_capsule_form", "RING"}, {"sb_capsule_zone_top", "LEVEL"},
+                    {"sb_capsule_zone_mid", "WIFI"}, {"sb_capsule_zone_bot", "SIGNAL"},
             },
     };
 

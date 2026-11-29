@@ -55,6 +55,7 @@ public class SettingsActivity extends Activity {
     private ScrollView scroll;
     private FrameLayout bar;
     private View backBtn;
+    private StatusBarPage statusBarPage;
 
     private void palette() {
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -133,6 +134,12 @@ public class SettingsActivity extends Activity {
         if (scroll != null) scroll.post(() -> scroll.scrollTo(0, y));
     }
 
+    boolean setSetting(String key, String value) {
+        if (!Prop.set(key, value)) return false;
+        if (statusBarPage != null && key.startsWith(StatusBarPage.KEY_PREFIX)) statusBarPage.refresh();
+        return true;
+    }
+
     private boolean copyPage() {
         return PAGE_COPY.equals(getIntent().getStringExtra(EXTRA_PAGE));
     }
@@ -151,6 +158,7 @@ public class SettingsActivity extends Activity {
     }
 
     private void build() {
+        statusBarPage = null;
         frame = new FrameLayout(this);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -193,7 +201,7 @@ public class SettingsActivity extends Activity {
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_SYSGLASS)));
         c.link("通知中心", "顶部时间、日期大号居中", () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_NC)));
-        c.link("状态栏", "网速、信号、Wi-Fi 与电量合进右侧圆环，可加液态玻璃长胶囊", () ->
+        c.link("状态栏", "自定义图标、时间与读数、液态玻璃背景", () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_SB)));
         c.link("抄作业", "一段分享码分享整套参数", () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_COPY)));
@@ -358,51 +366,10 @@ public class SettingsActivity extends Activity {
         footer("只改通知中心的字号和位置，控制中心不受影响。点按滑块右侧数值恢复默认。修改即时生效。");
     }
 
-    /** 「状态栏」页（状态栏胶囊）：自绘内容 + 独立的玻璃参数，不受「系统液态玻璃」页影响。 */
     private void buildSb() {
-        boolean cp = copyBanner("sb");
-        heading("总开关", cp);
-        Card c = card();
-        c.toggle("状态栏胶囊", "隐藏原生网速、信号、Wi-Fi、飞行模式与电池图标，改为右侧的文字与圆环", "persist.land.sb_capsule", "1");
-
-        heading("内容", true);
-        c = card();
-        c.toggle("隐藏左侧时钟", "开启时时间显示在圆环左侧；关闭时左侧保留系统时钟", "persist.land.sb_capsule_clock_hide", "0");
-        c.toggle("网速", "上下行合计，每秒刷新", "persist.land.sb_capsule_speed", "1");
-        c.toggle("电池温度", "显示在网速右侧；左侧保留系统时钟时显示在网速下方", "persist.land.sb_capsule_temp", "1");
-        c.toggle("电量着色", "圆环电量：充电绿色、省电黄色、20% 以下红色", "persist.land.sb_capsule_color", "0");
-        c.segmented("圆环样式", "圆环：信号点在底部；三层环：电量环里两圈信号环；双侧点：信号点分列圆环两侧",
-                "persist.land.sb_capsule_style", "1", new String[]{"1", "2", "3"}, new String[]{"圆环", "三层环", "双侧点"});
-        c.slider("文字大小", "倍数", "persist.land.sb_capsule_text", "1", 0.6f, 1.4f, 0.05f, false, 2);
-        c.slider("圆环高度", "单位 dp，最大 35；电量数字与信号点跟着缩放", "persist.land.sb_capsule_ring", "32", 16f, 35f, 1f, false, 0);
-        c.slider("圆环粗细", "电量环线宽倍数", "persist.land.sb_capsule_ring_w", "1", 0.5f, 1.6f, 0.05f, false, 2);
-        c.slider("信号点粗细", "信号点大小倍数（三层环为信号环线宽）", "persist.land.sb_capsule_dot_w", "1", 0.5f, 1.6f, 0.05f, false, 2);
-
-        heading("玻璃", true);
-        c = card();
-        c.toggle("玻璃背景", "在整个状态栏下面垫一条液态玻璃长胶囊", "persist.land.sb_capsule_bg", "0");
-        c.slider("胶囊大小", "长胶囊的高度，单位 dp，最大为状态栏高度；竖直中心对齐原子岛，不影响文字和圆环", "persist.land.sb_capsule_h", "32", 20f, 48f, 1f, false, 0);
-        c.segmented("底色", "跟随：白色图标配深色底，深色图标配浅色底", "persist.land.sb_capsule_tone", "auto",
-                new String[]{"auto", "dark", "light"}, new String[]{"跟随", "深色", "浅色"});
-        c.slider("底色浓度", "0 为完全透明，1 为纯色", "persist.land.sb_capsule_tint", "0", 0f, 1f, 0.02f, false, 2);
-        c.slider("模糊半径", "0 为不模糊", "persist.land.sb_capsule_blur", "0", 0f, 0.3f, 0.005f, false, 3);
-        c.slider("饱和度", "越大背景颜色越鲜艳", "persist.land.sb_capsule_sat", "20", 0f, 60f, 1f, false, 0);
-        c.slider("整体不透明度", null, "persist.land.sb_capsule_alpha", "1", 0f, 1f, 0.05f, false, 2);
-
-        heading("高级参数", true);
-        c = card();
-        c.slider("折射强度", "0 为关闭", "persist.land.sb_capsule_refr", "300", 0f, 300f, 5f, false, 0);
-        c.slider("折射范围", "离边缘多少像素内发生折射", "persist.land.sb_capsule_refr_r", "24", 0f, 120f, 1f, false, 0);
-        c.slider("边缘高光强度", "0 为不画", "persist.land.sb_capsule_light", "0.5", 0f, 1f, 0.05f, false, 2);
-        c.slider("边缘高光宽度", "单位 px", "persist.land.sb_capsule_light_w", "2", 0f, 8f, 1f, false, 0);
-
-        footer("右侧圆环：外圈为电量，顶部为电量数字（充电时旁边显示闪电，快充为双闪电），中间为当前网络（Wi-Fi 或 4G / 5G）。"
-                + "圆环样式：底部每排点为一张卡的信号，飞行模式时飞机在中间，连着 Wi-Fi 时移到底部。"
-                + "三层环：电量环里第二圈为卡 1、第三圈为卡 2 的信号，副 Wi-Fi 在右上。"
-                + "双侧点：左右两组点分别为卡 1、卡 2 的信号，双 Wi-Fi 时两个图标并排。"
-                + "后两种样式在飞行模式下隐藏信号，飞机与 Wi-Fi 一起排在中间。Wi-Fi 与移动数据都未连接时中间留空。"
-                + "文字与圆环靠右排列、大小不变，原子岛展开时整体向右让出位置。蓝牙、闹钟等其他图标保持系统原样。"
-                + "只作用于桌面和应用里的顶部状态栏。修改即时生效。");
+        boolean hasPack = copyBanner("sb");
+        statusBarPage = new StatusBarPage(this, cTitle, cSummary, cAccent, cTrackOff, hasPack);
+        root.addView(statusBarPage);
     }
 
     static final String WRITE_FAIL = "写入失败：未连接 LSPosed 服务";
@@ -973,16 +940,25 @@ public class SettingsActivity extends Activity {
     // ---------------- 组件 ----------------
 
     private void heading(String s, boolean gapAbove) {
+        heading(root, s, gapAbove);
+    }
+
+    void heading(LinearLayout parent, String s, boolean gapAbove) {
         TextView t = text(s, 15, cHeading, false);
+        t.setAccessibilityHeading(true);
         t.setPadding(dp(24), gapAbove ? dp(20) : dp(4), dp(24), dp(9));
-        root.addView(t);
+        parent.addView(t);
     }
 
     private Card card() {
+        return card(root);
+    }
+
+    Card card(LinearLayout parent) {
         Card c = new Card(this);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.leftMargin = lp.rightMargin = dp(20);
-        root.addView(c, lp);
+        parent.addView(c, lp);
         return c;
     }
 
@@ -1022,7 +998,7 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    private final class Card extends LinearLayout {
+    final class Card extends LinearLayout {
         Card(Context ctx) {
             super(ctx);
             setOrientation(VERTICAL);
@@ -1032,6 +1008,14 @@ public class SettingsActivity extends Activity {
             setBackground(g);
             setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             setClipToOutline(true);
+        }
+
+        Card group() {
+            Card group = new Card(getContext());
+            group.setBackground(null);
+            group.setClipToOutline(false);
+            addView(group, new LayoutParams(-1, -2));
+            return group;
         }
 
         private void divider() {
@@ -1044,7 +1028,7 @@ public class SettingsActivity extends Activity {
         }
 
         /** 无按压态的块：标题（+ 摘要）+ 右侧可选控件，下方由调用方追加内容。 */
-        private LinearLayout block(String title, String summary, View right) {
+        LinearLayout block(String title, String summary, View right) {
             divider();
             LinearLayout box = new LinearLayout(getContext());
             box.setOrientation(VERTICAL);
@@ -1097,7 +1081,7 @@ public class SettingsActivity extends Activity {
         }
 
         void toggle(String title, String summary, String key, String def) {
-            toggle(title, summary, () -> !"0".equals(Prop.get(key, def).trim()), on -> Prop.set(key, on ? "1" : "0"));
+            toggle(title, summary, () -> !"0".equals(Prop.get(key, def).trim()), on -> setSetting(key, on ? "1" : "0"));
         }
 
         /** 开关行：读写由调用方提供（如模块界面本地设置），写入失败时开关弹回。 */
@@ -1119,12 +1103,13 @@ public class SettingsActivity extends Activity {
         void segmented(String title, String summary, String key, String def, String[] vals, String[] labels) {
             LinearLayout box = block(title, summary, null);
             int i = indexOf(vals, Prop.get(key, def).trim());
-            if (i < 0) i = Math.max(0, indexOf(vals, def)); // 已移除的旧值（如 contentType 3）显示为默认项
+            if (i < 0) i = Math.max(0, indexOf(vals, def)); // 已移除的旧值改显示默认项
             Segmented s = new Segmented(getContext(), labels, i);
             s.onPick = which -> {
-                if (!Prop.set(key, vals[which])) {
+                if (!setSetting(key, vals[which])) {
                     toast(WRITE_FAIL);
-                    s.select(Math.max(0, indexOf(vals, Prop.get(key, def).trim())), true);
+                    int current = indexOf(vals, Prop.get(key, def).trim());
+                    s.select(current < 0 ? Math.max(0, indexOf(vals, def)) : current, true);
                 }
             };
             LayoutParams lp = new LayoutParams(-1, -2);
@@ -1170,9 +1155,12 @@ public class SettingsActivity extends Activity {
                 String v = raw.apply(idx);
                 long now = android.os.SystemClock.uptimeMillis();
                 if (v.equals(last[0]) || (!fin && (!Prop.remote() || now - lastAt[0] < 100))) return;
-                last[0] = v;
                 lastAt[0] = now;
-                if (!Prop.set(key, v) && fin) toast(WRITE_FAIL);
+                if (setSetting(key, v)) {
+                    last[0] = v;
+                } else if (fin) {
+                    toast(WRITE_FAIL);
+                }
             };
             val.setOnClickListener(v -> {
                 s.setIndex(toIdx.applyAsInt(def));
@@ -1193,9 +1181,12 @@ public class SettingsActivity extends Activity {
             row(title, summary, withChevron(val), v -> new DialogBuilder()
                     .setTitle(title)
                     .setSingleChoiceItems(labels, sel[0], (dlg, which) -> {
-                        sel[0] = which;
-                        val.setText(labels[which]);
-                        if (!Prop.set(key, vals[which])) toast(WRITE_FAIL);
+                        if (setSetting(key, vals[which])) {
+                            sel[0] = which;
+                            val.setText(labels[which]);
+                        } else {
+                            toast(WRITE_FAIL);
+                        }
                         dlg.dismiss();
                     })
                     .setNegativeButton("取消", null)
@@ -1642,7 +1633,7 @@ public class SettingsActivity extends Activity {
 
     // ---------------- 工具 ----------------
 
-    private TextView text(String s, float sp, int color, boolean bold) {
+    TextView text(String s, float sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
@@ -1652,7 +1643,7 @@ public class SettingsActivity extends Activity {
         return t;
     }
 
-    private int dp(float v) {
+    int dp(float v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
@@ -2493,7 +2484,7 @@ public class SettingsActivity extends Activity {
         else registerReceiver(installRx, flt);
     }
 
-    private void toast(String s) {
+    void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
