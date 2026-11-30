@@ -36,6 +36,7 @@ final class StatusBarPage extends LinearLayout {
     private Options styles, forms, scenes;
     private Preview preview;
     private TextView styleDescription;
+    private TextView topWidgetTitle, middleWidgetTitle;
     private int scene;
     private boolean showDualWifi;
 
@@ -96,8 +97,8 @@ final class StatusBarPage extends LinearLayout {
         LinearLayout formBox = customControls.block("外形", null, null);
         forms = new Options(FORM_NAMES, columns, true, i -> save("_form", FORMS[i].name()));
         formBox.addView(forms, rowSpacing());
-        customControls.choice("上方图标", null, key("_zone_top"), "LEVEL", WIDGETS, WIDGET_NAMES);
-        customControls.choice("中间图标", null, key("_zone_mid"), "WIFI", WIDGETS, WIDGET_NAMES);
+        topWidgetTitle = customControls.choice("上方图标", null, key("_zone_top"), "LEVEL", WIDGETS, WIDGET_NAMES);
+        middleWidgetTitle = customControls.choice("中间图标", null, key("_zone_mid"), "WIFI", WIDGETS, WIDGET_NAMES);
         customControls.choice("下方图标", null, key("_zone_bot"), "SIGNAL", WIDGETS, WIDGET_NAMES);
         iconCard.toggle("应用于锁屏状态栏", "用当前图标样式替换锁屏上的网络与电量图标", key("_keyguard"), "0");
 
@@ -171,10 +172,13 @@ final class StatusBarPage extends LinearLayout {
         styles.select(style - 1);
         scenes.select(scene);
         forms.select(layout.form().ordinal());
+        boolean capsule = layout.form() == SbGlyph.Form.CAPSULE;
+        topWidgetTitle.setText(capsule ? "右侧图标" : "上方图标");
+        middleWidgetTitle.setText(capsule ? "左侧图标" : "中间图标");
         styleDescription.setText(switch (style) {
             case 2 -> "两圈内环分别显示两张 SIM 卡的信号。";
             case 3 -> "两张 SIM 卡的信号分列左右。";
-            case 4 -> "选择外形，再为上、中、下三个位置挑选图标。";
+            case 4 -> capsule ? "左右并排显示图标，底边可放信号点。" : "选择外形，再为上、中、下三个位置挑选图标。";
             default -> "电量在外圈，两张 SIM 卡的信号在下方。";
         });
 

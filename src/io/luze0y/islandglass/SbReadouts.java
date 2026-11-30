@@ -55,16 +55,22 @@ final class SbReadouts {
     }
 
     void draw(Canvas canvas, float right, float centerY, String time, String speed, String temp, int color) {
+        draw(canvas, right, centerY, time, speed, temp, color, Float.NaN);
+    }
+
+    void draw(Canvas canvas, float right, float centerY, String time, String speed, String temp, int color,
+              float singleBaseline) {
         clockPaint.setColor(color);
         smallPaint.setColor(color);
         float y = centerY - stackHeight() / 2f;
         if (!showClock) {
-            if (showSpeed) {
-                y += smallHeight;
-                drawFitted(canvas, speed, right, y, width);
-                y += rowGap();
+            if (showSpeed && showTemp) {
+                drawFitted(canvas, speed, right, y + smallHeight, width);
+                canvas.drawText(temp, right, y + 2 * smallHeight + rowGap(), smallPaint);
+            } else if (hasSmallText()) {
+                float baseline = Float.isNaN(singleBaseline) ? y + smallHeight : singleBaseline;
+                drawFitted(canvas, showSpeed ? speed : temp, right, baseline, width);
             }
-            if (showTemp) canvas.drawText(temp, right, y + smallHeight, smallPaint);
             return;
         }
         if (hasSmallText()) {

@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.ImageDecoder;
@@ -32,7 +33,6 @@ final class NcBackground {
     private static final String SHADE = "com.android.systemui.shade.";
     private static final String CONTROL_CENTER_WINDOW =
             "com.vivo.systemuiplugin.systemui.vivoqscenter.QSCenterWindowView";
-    private static final int NOTIFICATIONS = 1;
     private static final int CONTROL_CENTER = 2;
     private static final int SHADE_STATE = 0;
     private static final int HOME_TASK = 2;
@@ -59,7 +59,8 @@ final class NcBackground {
     private Method getViewRoot, setRecordingTarget;
     private NcGlassBackdrop glassBackdrop;
     private PanelDarkGlass darkGlass;
-    private int request;
+    private volatile int request;
+    private volatile boolean portrait;
     private boolean loading, listening, syncControlCenter;
     private int page, barState;
     private float progress;
@@ -76,6 +77,8 @@ final class NcBackground {
         Class<?> controller = cl.loadClass(PHONE + "VivoPanelViewHolderController");
         Class<?> state = cl.loadClass(PHONE + "VivoPanelHolderState");
         Method attach = holder.getDeclaredMethod("onAttachedToWindow");
+        Method detach = holder.getDeclaredMethod("onDetachedFromWindow");
+        Method configuration = panel.getDeclaredMethod("dispatchConfigurationChanged", Configuration.class);
         Method radius = controller.getDeclaredMethod("applyBgRadius", float.class, int.class);
         Method holderBackground = holder.getDeclaredMethod("updateHolderBg", float.class, int.class);
         Method pageChanged = state.getDeclaredMethod("setCurHolderPage", int.class);
@@ -98,11 +101,29 @@ final class NcBackground {
             }
             return result;
         });
-        module.hook(radius).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-            if (darkGlass != null || drawable != null || !NcBackgroundImage.SYSTEM.equals(source.mode())) {
-                barState = bar.getInt(nc.get(chain.getThisObject()));
-                if (darkGlass != null) darkGlass.setUnlocked(barState == SHADE_STATE);
+        module.hook(detach).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (chain.getThisObject() == panelHolder.get()) {
+                portrait = false;
+                discardBackground(false);
+                panelHolder.clear();
+                shade.clear();
             }
+            return chain.proceed();
+        });
+        module.hook(configuration).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (chain.getThisObject() == shade.get()) {
+                boolean next = ((Configuration) chain.getArg(0)).orientation == Configuration.ORIENTATION_PORTRAIT;
+                if (portrait != next) {
+                    portrait = next;
+                    if (next) main.post(this::refreshSelection);
+                    else discardBackground(true);
+                }
+            }
+            return chain.proceed();
+        });
+        module.hook(radius).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+            barState = bar.getInt(nc.get(chain.getThisObject()));
+            if (darkGlass != null) darkGlass.setUnlocked(barState == SHADE_STATE);
             return chain.proceed();
         });
         module.hook(holderBackground).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -116,14 +137,15 @@ final class NcBackground {
             if (previous == 0f && progress > 0f) {
                 page = currentPage.getInt(panelState.invoke(null));
                 refreshSelection();
+            } else if (portrait) {
+                show();
             }
-            show();
             return result;
         });
         module.hook(pageChanged).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object result = chain.proceed();
             page = (Integer) chain.getArg(0);
-            show();
+            if (portrait) show();
             return result;
         });
         Conf.subscribe(key -> {
@@ -163,7 +185,7 @@ final class NcBackground {
             Method end = controller.getDeclaredMethod("onTransitionAnimationEnd", boolean.class);
             Method cancel = controller.getDeclaredMethod("onTransitionAnimationCancelled");
             module.hook(start).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                if (progress > 0f && barState == SHADE_STATE && !NcBackgroundImage.SYSTEM.equals(source.mode())) {
+                if (portrait && progress > 0f && barState == SHADE_STATE && !NcBackgroundImage.SYSTEM.equals(source.mode())) {
                     notificationLaunch = chain.getThisObject();
                 }
                 return chain.proceed();
@@ -206,7 +228,7 @@ final class NcBackground {
             module.hook(moved).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 Object result = chain.proceed();
                 Object task = chain.getArg(0);
-                if (NcBackgroundImage.WALLPAPER.equals(source.mode()) && task != null
+                if (portrait && NcBackgroundImage.WALLPAPER.equals(source.mode()) && task != null
                         && (int) activityType.invoke(task) == HOME_TASK) {
                     main.postDelayed(() -> {
                         if (NcBackgroundImage.WALLPAPER.equals(source.mode())) load();
@@ -221,7 +243,8 @@ final class NcBackground {
 
     private void attach(FrameLayout holder, FrameLayout panel) {
         if (panelHolder.get() == holder && shade.get() == panel) return;
-        removeLayer();
+        portrait = panel.getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        discardBackground(false);
         panelHolder = new WeakReference<>(holder);
         shade = new WeakReference<>(panel);
         if (darkGlass != null) darkGlass.attach(holder);
@@ -231,7 +254,7 @@ final class NcBackground {
             filter.addAction(Intent.ACTION_USER_PRESENT);
             context.registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
-                    if (NcBackgroundImage.WALLPAPER.equals(source.mode())) reload();
+                    if (portrait && NcBackgroundImage.WALLPAPER.equals(source.mode())) reload();
                 }
             }, filter, Context.RECEIVER_EXPORTED);
             listening = true;
@@ -240,10 +263,11 @@ final class NcBackground {
     }
 
     private void refreshSelection() {
+        if (!portrait) return;
         boolean sync = "1".equals(Conf.get(NcBackgroundImage.SYNC_CONTROL_CENTER, "0"));
         if (sync != syncControlCenter) {
             syncControlCenter = sync;
-            removeLayer();
+            removeLayer(false);
         }
         Source next = Source.read();
         if (!next.equals(source)) {
@@ -256,21 +280,33 @@ final class NcBackground {
     }
 
     private void reload() {
+        discardBackground(false);
+        load();
+    }
+
+    private void discardBackground(boolean deferRemoval) {
         request++;
         drawable = null;
-        removeLayer();
         loading = false;
-        load();
+        if (!portrait) {
+            notificationLaunch = null;
+            launchAlpha = 1f;
+        }
+        removeLayer(deferRemoval);
+        if (glassBackdrop != null && (!portrait || NcBackgroundImage.SYSTEM.equals(source.mode()))) {
+            glassBackdrop.stop();
+        }
     }
 
     private void load() {
         FrameLayout panel = shade.get();
         Source current = source;
-        if (panel == null || loading || NcBackgroundImage.SYSTEM.equals(current.mode())) return;
+        if (!portrait || panel == null || loading || NcBackgroundImage.SYSTEM.equals(current.mode())) return;
         loading = true;
         int generation = ++request;
         Context context = panel.getContext();
         NcBackgroundImage.IO.execute(() -> {
+            if (generation != request) return;
             Drawable result = null;
             try {
                 result = current.image() == null ? NcBackgroundImage.readWallpaper(context)
@@ -294,9 +330,11 @@ final class NcBackground {
     }
 
     private void show() {
+        if (!portrait || drawable == null) return;
         BackgroundLayer image = layer.get();
-        boolean coverPage = page == NOTIFICATIONS || (syncControlCenter && page == CONTROL_CENTER);
-        if (drawable != null && image == null) {
+        // 首次通过系统命令展开通知时，厂商页码可能仍为初始值 0；只有 2 明确表示控制中心。
+        boolean coverPage = syncControlCenter || page != CONTROL_CENTER;
+        if (image == null) {
             FrameLayout panel = shade.get();
             FrameLayout parent = syncControlCenter ? panelHolder.get() : panel;
             if (parent == null) return;
@@ -308,10 +346,8 @@ final class NcBackground {
             parent.addView(image, index, new FrameLayout.LayoutParams(-1, -1));
             layer = new WeakReference<>(image);
         }
-        if (image != null) {
-            float alpha = coverPage && barState == SHADE_STATE ? progress * launchAlpha : 0f;
-            image.setOpacity(alpha, notificationLaunch != null || launchAlpha == 0f);
-        }
+        float alpha = coverPage && barState == SHADE_STATE ? progress * launchAlpha : 0f;
+        image.setOpacity(alpha, notificationLaunch != null || launchAlpha == 0f);
     }
 
     private int sharedLayerIndex(FrameLayout holder, View notificationPanel) {
@@ -327,10 +363,18 @@ final class NcBackground {
         return CONTROL_CENTER_WINDOW.equals(view.getClass().getName());
     }
 
-    private void removeLayer() {
+    private void removeLayer(boolean deferRemoval) {
         BackgroundLayer image = layer.get();
-        if (image != null && image.getParent() instanceof FrameLayout panel) panel.removeView(image);
         layer.clear();
+        if (image == null || !(image.getParent() instanceof FrameLayout parent)) return;
+        image.surface.setImageDrawable(null);
+        if (deferRemoval) {
+            // 通知面板可能正被公共父容器遍历以分发配置。先停用 Surface，遍历结束再移除。
+            image.setVisibility(View.GONE);
+            main.post(() -> parent.removeView(image));
+        } else {
+            parent.removeView(image);
+        }
     }
 
     private final class BackgroundLayer extends FrameLayout {
@@ -370,7 +414,8 @@ final class NcBackground {
         private Drawable image;
         private Bitmap frame;
         private Object recordingRoot;
-        private int frameWidth, frameHeight, frameRequest;
+        private int frameWidth, frameHeight;
+        private volatile int frameRequest;
 
         BackgroundSurface(Context context) {
             super(context);
@@ -383,6 +428,10 @@ final class NcBackground {
             frameWidth = frameHeight = 0;
             frame = null;
             if (glassBackdrop != null) glassBackdrop.clear(this);
+            if (image == null) {
+                clearRecordingTarget();
+                return;
+            }
             prepareFrame(getWidth(), getHeight());
             drawImage(getHolder());
         }
@@ -427,6 +476,7 @@ final class NcBackground {
                 return;
             }
             NcBackgroundImage.IO.execute(() -> {
+                if (generation != frameRequest) return;
                 Bitmap sample = rasterize(context, state.newDrawable(context.getResources()).mutate(), width, height);
                 main.post(() -> {
                     if (generation != frameRequest) return;
@@ -456,8 +506,12 @@ final class NcBackground {
         }
 
         @Override public void surfaceDestroyed(SurfaceHolder holder) {
-            if (recordingRoot == null) return;
             if (glassBackdrop != null) glassBackdrop.clear(this);
+            clearRecordingTarget();
+        }
+
+        private void clearRecordingTarget() {
+            if (recordingRoot == null) return;
             try {
                 setRecordingTarget.invoke(recordingRoot, (SurfaceView) null);
             } catch (ReflectiveOperationException e) {

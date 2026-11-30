@@ -445,6 +445,20 @@ final class SbCapsule {
         int hc = cap.getHeight();
         float clo = locB[1] + hc / 2f, chi = locB[1] + ps.getHeight() - hc / 2f;
         alignY(cap, clo > chi ? locB[1] + ps.getHeight() / 2f : Math.max(clo, Math.min(chi, c)));
+        // 单行读数沿用左侧时钟的文字基线，图标继续对齐胶囊中心。
+        float baseline = Float.NaN;
+        if (!hideClock && (showSpeed != showTemp)) {
+            View clock = wClock.get();
+            if (clock != null && clock.isShown() && clock.getHeight() > 0) {
+                int clockBaseline = clock.getBaseline();
+                if (clockBaseline >= 0) {
+                    clock.getLocationOnScreen(locA);
+                    cap.getLocationOnScreen(locB);
+                    baseline = locA[1] - locB[1] + clockBaseline;
+                }
+            }
+        }
+        cap.setReadoutBaseline(baseline);
     }
 
     private void alignY(View v, float target) {
@@ -847,6 +861,7 @@ final class SbCapsule {
 
         // 几何（本视图坐标）。左侧文字区自然宽度 Lw（含内边距与到圆环的间距），圆环区宽度 Rw（不缩放）
         private float H, padL, ringPadL, ringPadR, Lw, Rw;
+        private float readoutBaseline = Float.NaN;
         float visW;            // 实际宽度 = Rw + Lw（始终按自然宽度，不缩放）
 
         /** 第一个可见内容（文字，没有文字时为圆环）左端 x（本视图坐标）：原子岛挤压时贴着它推。 */
@@ -1270,6 +1285,12 @@ final class SbCapsule {
 
         // ---------- 几何 ----------
 
+        void setReadoutBaseline(float baseline) {
+            if (Float.compare(readoutBaseline, baseline) == 0) return;
+            readoutBaseline = baseline;
+            invalidate();
+        }
+
         private void geom(int h) {
             H = h;
             if (!keyguard) readouts.configure(H, textK, hideClock, showSpeed, showTemp);
@@ -1302,7 +1323,7 @@ final class SbCapsule {
         @Override
         protected void onDraw(Canvas c) {
             if (!on || H <= 0) return;
-            if (Lw > 0) readouts.draw(c, padL + readouts.width(), H / 2f, time, speed, temp, fg);
+            if (Lw > 0) readouts.draw(c, padL + readouts.width(), H / 2f, time, speed, temp, fg, readoutBaseline);
             glyphData.level = level;
             glyphData.charging = charging;
             glyphData.quick = quick;

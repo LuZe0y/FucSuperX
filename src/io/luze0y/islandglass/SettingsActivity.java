@@ -393,7 +393,7 @@ public class SettingsActivity extends Activity {
         boolean hasImage = NcBackgroundImage.file(Prop.get(NcBackgroundImage.IMAGE, "")) != null;
         TextView value = valueText();
         value.setText(labels[selected]);
-        card.row("背景来源", null, withChevron(value), v -> {
+        card.row("背景来源", "横屏使用系统默认背景", withChevron(value), v -> {
             if (importingBackground) return;
             new DialogBuilder().setTitle("背景来源")
                     .setSingleChoiceItems(labels, selected, (dialog, which) -> {
@@ -407,7 +407,7 @@ public class SettingsActivity extends Activity {
                         }
                     }).setNegativeButton("取消", null).show();
         });
-        card.toggle("同步到控制中心", "控制中心沿用通知中心的背景来源",
+        card.toggle("同步到控制中心", "竖屏时沿用通知中心的背景来源",
                 NcBackgroundImage.SYNC_CONTROL_CENTER, "0");
         if (selected == 1) footer("动态壁纸使用最近一次桌面画面，返回桌面时刷新。");
         if (selected == 2) {
@@ -1200,6 +1200,10 @@ public class SettingsActivity extends Activity {
         }
 
         private void row(String title, String summary, View widget, View.OnClickListener click) {
+            row(text(title, 17, cTitle, false), summary, widget, click);
+        }
+
+        private void row(TextView title, String summary, View widget, View.OnClickListener click) {
             divider();
             PressRow r = new PressRow(getContext());
             r.setOrientation(HORIZONTAL);
@@ -1208,7 +1212,7 @@ public class SettingsActivity extends Activity {
             r.setPadding(dp(14), dp(12), dp(14), dp(12));
             LinearLayout texts = new LinearLayout(getContext());
             texts.setOrientation(VERTICAL);
-            texts.addView(text(title, 17, cTitle, false));
+            texts.addView(title);
             if (summary != null) {
                 TextView s = text(summary, 13, cSummary, false);
                 s.setPadding(0, dp(4), 0, 0);
@@ -1316,14 +1320,15 @@ public class SettingsActivity extends Activity {
         }
 
         /** 单选：右侧显示当前项，点按弹出列表。 */
-        void choice(String title, String summary, String key, String def, String[] vals, String[] labels) {
+        TextView choice(String title, String summary, String key, String def, String[] vals, String[] labels) {
+            TextView label = text(title, 17, cTitle, false);
             TextView val = valueText();
             int i = indexOf(vals, Prop.get(key, def).trim());
             if (i < 0) i = Math.max(0, indexOf(vals, def));
             final int[] sel = {i};
             val.setText(labels[i]);
-            row(title, summary, withChevron(val), v -> new DialogBuilder()
-                    .setTitle(title)
+            row(label, summary, withChevron(val), v -> new DialogBuilder()
+                    .setTitle(label.getText().toString())
                     .setSingleChoiceItems(labels, sel[0], (dlg, which) -> {
                         if (setSetting(key, vals[which])) {
                             sel[0] = which;
@@ -1335,6 +1340,7 @@ public class SettingsActivity extends Activity {
                     })
                     .setNegativeButton("取消", null)
                     .show());
+            return label;
         }
 
         /** 字体卡片：横向滑动，每张用对应字体显示「09:41」，点按立即生效。 */
