@@ -54,7 +54,7 @@ final class StatusBarPage extends LinearLayout {
             margin.topMargin = dp(12);
             master.setLayoutParams(margin);
         }
-        master.toggle("启用状态栏自定义", "应用于桌面和应用内的顶部状态栏，自定义样式可同时应用于锁屏", KEY_PREFIX, "1");
+        master.toggle("启用状态栏自定义", "应用于桌面和应用内的顶部状态栏，可同步所选图标样式到锁屏", KEY_PREFIX, "1");
 
         controls = new LinearLayout(ui);
         controls.setOrientation(VERTICAL);
@@ -99,7 +99,7 @@ final class StatusBarPage extends LinearLayout {
         customControls.choice("上方图标", null, key("_zone_top"), "LEVEL", WIDGETS, WIDGET_NAMES);
         customControls.choice("中间图标", null, key("_zone_mid"), "WIFI", WIDGETS, WIDGET_NAMES);
         customControls.choice("下方图标", null, key("_zone_bot"), "SIGNAL", WIDGETS, WIDGET_NAMES);
-        customControls.toggle("应用于锁屏状态栏", "用自定义图标替换锁屏上的网络与电量图标", key("_keyguard"), "0");
+        iconCard.toggle("应用于锁屏状态栏", "用当前图标样式替换锁屏上的网络与电量图标", key("_keyguard"), "0");
 
         ui.heading(controls, "图标大小与颜色", true);
         Card sizing = ui.card(controls);

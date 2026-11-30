@@ -56,7 +56,7 @@ import static io.luze0y.islandglass.SbGlyph.NET_NONE;
 import static io.luze0y.islandglass.SbGlyph.NET_WIFI;
 
 /**
- * 状态栏液态玻璃胶囊（SystemUI 主进程）。自定义图标也可挂载到 Vivo 锁屏状态栏。
+ * 状态栏液态玻璃胶囊（SystemUI 主进程）。各款图标样式均可挂载到 Vivo 锁屏状态栏。
  *
  * 隐藏原生的网速、移动信号、Wi-Fi 与电池图标（可选隐藏左侧时钟），在 system_icons 末尾放一个自绘内容视图（Cap）：
  *   左侧：上排「网速  电池温度」，下排大号时间；
@@ -374,7 +374,7 @@ final class SbCapsule {
 
     /** 配置变化或挂载后：可见性与间距、原生图标隐藏 / 还原、材质与重绘。主线程。 */
     private void refresh() {
-        if (keyguardBar != null) keyguardBar.refresh(on && style == 4 && showOnKeyguard);
+        if (keyguardBar != null) keyguardBar.refresh(on && showOnKeyguard);
         Cap cap = wCap.get();
         Bg bg = wBg.get();
         ViewGroup icons = wIcons.get();
@@ -538,7 +538,7 @@ final class SbCapsule {
         if (keyguardBar != null) keyguardBar.refresh(false);
         keyguardBar = new KeyguardBar(sys, (ViewGroup) icons, battery,
                 iconContainerClass.isInstance(left) ? (ViewGroup) left : null);
-        keyguardBar.refresh(on && style == 4 && showOnKeyguard);
+        keyguardBar.refresh(on && showOnKeyguard);
     }
 
     private final class KeyguardBar {
