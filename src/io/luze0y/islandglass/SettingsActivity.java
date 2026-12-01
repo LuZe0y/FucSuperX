@@ -334,6 +334,10 @@ public class SettingsActivity extends Activity {
         heading("背景", true);
         c = card();
         c.slider("背景模糊", "下拉通知 / 控制中心时背后全屏模糊的倍数（最小 0.05，为 0 会导致 SystemUI 崩溃）", "persist.land.sysglass_bg_blur", "1", 0.05f, 5f, 0.05f, false, 2);
+        c.choice("背景模糊刷新率", "通知中心和控制中心下次完全展开时生效。跟随屏幕使用展开时的屏幕刷新率。",
+                PanelBlurFps.KEY, PanelBlurFps.SYSTEM,
+                new String[]{PanelBlurFps.SYSTEM, PanelBlurFps.BACKGROUND, PanelBlurFps.DISPLAY},
+                new String[]{"系统默认", "跟随背景", "跟随屏幕"});
 
         heading("高级参数", true);
         c = card();

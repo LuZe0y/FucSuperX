@@ -101,6 +101,11 @@ public class ModuleEntry extends XposedModule {
                 && systemGlass != null) {
             systemUiLoader = param.getClassLoader();
             try {
+                PanelBlurFps.install(this, systemUiLoader);
+            } catch (Throwable t) {
+                error("panel blur fps install failed", t);
+            }
+            try {
                 systemGlass.installSysui(param.getClassLoader()); // 下拉面板背景模糊
             } catch (Throwable t) {
                 error("system glass bg blur install failed", t);

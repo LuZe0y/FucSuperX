@@ -41,6 +41,7 @@ final class Pack {
                     {"sysglass_sat", "1"}, {"sysglass_alpha", "1"}, {"sysglass_zero_tint", "1"},
                     {"sysglass_zero_blur", "1"}, {"sysglass_bg_blur", "1"}, {"sysglass_refr", "1"},
                     {"sysglass_refr_r", "1"}, {"sysglass_light", "1"}, {"sysglass_light_w", "1"},
+                    {"sysglass_panel_fps", PanelBlurFps.SYSTEM},
             },
             {
                     {"nc_bigclock", "1"}, {"nc_clock_scale", "2"}, {"nc_clock_offset", "42"},
