@@ -92,6 +92,8 @@ final class StatusBarPage extends LinearLayout {
         descriptionLp.topMargin = dp(8);
         styleBox.addView(styleDescription, descriptionLp);
         iconCard.toggle("双 Wi-Fi 图标", "双 WLAN 同时连接时显示副 Wi-Fi", key("_dual_wifi"), "1");
+        iconCard.toggle("锚定中轴", "开启后胶囊与左右原生图标垂直居中对齐", key("_center"), "0");
+        iconCard.slider("垂直微调", "dp，正数下移，负数上移", key("_offset"), "0", -16f, 16f, 1f, false, 0);
 
         customControls = iconCard.group();
         LinearLayout formBox = customControls.block("外形", null, null);

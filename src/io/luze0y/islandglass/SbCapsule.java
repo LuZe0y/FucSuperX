@@ -116,6 +116,10 @@ final class SbCapsule {
     private int style = 1;
     private SbGlyph.Layout layout;
     private boolean showOnKeyguard, showDualWifi;
+    /** 锚定中轴：垂直中心取 system_icons 中心与原生电池中心的平均值。 */
+    private boolean centerAnchor;
+    /** 锚定中轴时的垂直微调，单位 dp，正数下移。 */
+    private float centerOffset;
     private KeyguardBar keyguardBar;
     /** 内容（文字与圆环）区域高度 dp：固定，文字字号按它计算，与玻璃高度无关。 */
     private static final float CONTENT_DP = 40f;
@@ -287,6 +291,8 @@ final class SbCapsule {
         layout = style == 4 ? SbGlyph.Layout.read(Conf::get) : null;
         showOnKeyguard = flag("sb_capsule_keyguard", false);
         showDualWifi = flag("sb_capsule_dual_wifi", true);
+        centerAnchor = flag("sb_capsule_center", false);
+        centerOffset = num("sb_capsule_offset", 0f, -16f, 16f);
         hDp = num("sb_capsule_h", 32f, 20f, 48f);
         ringDp = num("sb_capsule_ring", 32f, 16f, 35f);
         textK = num("sb_capsule_text", 1f, 0.6f, 1.4f);
@@ -437,14 +443,27 @@ final class SbCapsule {
         ps.getLocationOnScreen(locB);
         float isl = islandCy;
         float c = Float.isNaN(isl) ? locA[1] + sys.getHeight() / 2f : isl;
+        // 锚定中轴：目标中心改为与原生电池中心的平均值；locA 此时已用完 sys 的位置
+        if (centerAnchor) {
+            View battery = wBattery.get();
+            if (battery != null) {
+                battery.getLocationOnScreen(locA);
+                float batteryCy = locA[1] + battery.getHeight() / 2f;
+                c = (c + batteryCy) / 2f;
+            }
+        }
         // 玻璃：中心对齐原子岛，放不下时收进状态栏（上下各留 1dp）
         int m = px(sys, 1), h = bg.getHeight();
         float lo = locB[1] + m + h / 2f, hi = locB[1] + ps.getHeight() - m - h / 2f;
-        alignY(bg, lo > hi ? locB[1] + ps.getHeight() / 2f : Math.max(lo, Math.min(hi, c)));
+        float bgTarget = lo > hi ? locB[1] + ps.getHeight() / 2f : Math.max(lo, Math.min(hi, c));
+        if (centerAnchor) bgTarget += px(ps, centerOffset); // 夹取之后再加偏移，避免被可用高度夹平
+        alignY(bg, bgTarget);
         // 内容：同一个中心，但整体收进状态栏，否则圆环底部的信号点会被窗口裁掉
         int hc = cap.getHeight();
         float clo = locB[1] + hc / 2f, chi = locB[1] + ps.getHeight() - hc / 2f;
-        alignY(cap, clo > chi ? locB[1] + ps.getHeight() / 2f : Math.max(clo, Math.min(chi, c)));
+        float capTarget = clo > chi ? locB[1] + ps.getHeight() / 2f : Math.max(clo, Math.min(chi, c));
+        if (centerAnchor) capTarget += px(ps, centerOffset);
+        alignY(cap, capTarget);
         // 单行读数沿用左侧时钟的文字基线，图标继续对齐胶囊中心。
         float baseline = Float.NaN;
         if (!hideClock && (showSpeed != showTemp)) {
