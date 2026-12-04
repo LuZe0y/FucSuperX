@@ -49,9 +49,9 @@ public class SettingsActivity extends Activity {
     private static final PathInterpolator EASE_UP = new PathInterpolator(0.33f, 0f, 0.67f, 1f);
     private static final PathInterpolator EASE_SWITCH = new PathInterpolator(0.2f, 0f, 0.1f, 1f);
 
-    static final String EXTRA_PAGE = "page", PAGE_ISLAND = "island", PAGE_SYSGLASS = "sysglass", PAGE_NC = "nc",
-            PAGE_SB = "sb", PAGE_COPY = "copy";
-    private boolean dark, island, sysglass, nc, sb, copy;
+    static final String EXTRA_PAGE = "page", PAGE_ISLAND = "island", PAGE_ISLAND_WL = "island_wl",
+            PAGE_ISLAND_NOTI = "island_noti", PAGE_SYSGLASS = "sysglass", PAGE_NC = "nc", PAGE_SB = "sb", PAGE_COPY = "copy";
+    private boolean dark, island, islandWl, islandNoti, sysglass, nc, sb, copy;
     private int cBg, cCard, cTitle, cSummary, cHeading, cDivider, cAccent, cDanger, cTrackOff, cRingOff, cPress, cChevron, cCircle, cIcon;
 
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -64,6 +64,11 @@ public class SettingsActivity extends Activity {
     private FrameLayout bar;
     private View backBtn;
     private StatusBarPage statusBarPage;
+    private IslandWhitelistPage islandWhitelistPage;
+    private IslandNoticeAppsPage islandNoticeAppsPage;
+    private String wlQuery = "";
+    private boolean wlOtherExpanded;
+    private String notiQuery = "";
     private boolean importingBackground;
 
     private void palette() {
@@ -94,7 +99,7 @@ public class SettingsActivity extends Activity {
     }
 
     private boolean isMainPage() {
-        return !island && !sysglass && !nc && !sb && !copy;
+        return !island && !islandWl && !islandNoti && !sysglass && !nc && !sb && !copy;
     }
 
     @Override
@@ -104,6 +109,8 @@ public class SettingsActivity extends Activity {
         Intent intent = getIntent();
         String page = intent == null ? null : intent.getStringExtra(EXTRA_PAGE);
         island = PAGE_ISLAND.equals(page);
+        islandWl = PAGE_ISLAND_WL.equals(page);
+        islandNoti = PAGE_ISLAND_NOTI.equals(page);
         sysglass = PAGE_SYSGLASS.equals(page);
         nc = PAGE_NC.equals(page);
         sb = PAGE_SB.equals(page);
@@ -219,8 +226,16 @@ public class SettingsActivity extends Activity {
     protected void onRestart() {
         super.onRestart();
         if (built && !importingBackground && !isFinishing() && !isDestroyed()) {
+            boolean prevDark = dark;
+            int prevLang = I18n.lang();
             applyThemeChrome();
             syncLanguage();
+            if (islandWl && islandWhitelistPage != null && prevDark == dark && prevLang == I18n.lang()) {
+                return;
+            }
+            if (islandNoti && islandNoticeAppsPage != null && prevDark == dark && prevLang == I18n.lang()) {
+                return;
+            }
             rebuild();
         }
     }
@@ -256,6 +271,14 @@ public class SettingsActivity extends Activity {
     protected void onDestroy() {
         Prop.removeListener(prefsBoundCb);
         mainHandler.removeCallbacksAndMessages(null);
+        if (islandWhitelistPage != null) {
+            islandWhitelistPage.destroy();
+            islandWhitelistPage = null;
+        }
+        if (islandNoticeAppsPage != null) {
+            islandNoticeAppsPage.destroy();
+            islandNoticeAppsPage = null;
+        }
         for (int i = openDialogs.size() - 1; i >= 0; i--) openDialogs.get(i).destroyImmediate();
         openDialogs.clear();
         if (installRx != null) {
@@ -270,6 +293,17 @@ public class SettingsActivity extends Activity {
 
     private void build() {
         statusBarPage = null;
+        if (islandWhitelistPage != null) {
+            wlQuery = islandWhitelistPage.currentQuery();
+            wlOtherExpanded = islandWhitelistPage.isOtherExpanded();
+            islandWhitelistPage.destroy();
+            islandWhitelistPage = null;
+        }
+        if (islandNoticeAppsPage != null) {
+            notiQuery = islandNoticeAppsPage.currentQuery();
+            islandNoticeAppsPage.destroy();
+            islandNoticeAppsPage = null;
+        }
         frame = new FrameLayout(this);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -297,6 +331,8 @@ public class SettingsActivity extends Activity {
 
         if (!Prop.remote()) buildInactive();
         else if (island) buildIsland();
+        else if (islandWl) buildIslandWl();
+        else if (islandNoti) buildIslandNoti();
         else if (sysglass) buildSysGlass();
         else if (nc) buildNc();
         else if (sb) buildSb();
@@ -409,8 +445,169 @@ public class SettingsActivity extends Activity {
         c.slider(I18n.t("折射强度"), I18n.t("最左端为默认"), "persist.land.island_glass_refr", "-1", 0f, 300f, 5f, true, 0);
         c.slider(I18n.t("折射范围"), I18n.t("最左端为默认"), "persist.land.island_glass_refr_r", "-1", 0f, 120f, 1f, true, 0);
         c.toggle(I18n.t("诊断日志"), I18n.t("输出调试日志，排障时开启"), "persist.land.island_glass_debug", "0");
+        footer(controls, I18n.t("点按滑块右侧数值可恢复默认，修改即时生效。"));
 
-        footer(I18n.t("点按滑块右侧数值可恢复默认，修改即时生效。"));
+        buildIslandWhitelistCard();
+        buildIslandNoticeCard();
+    }
+
+    /** 原子岛实况通知白名单分组（独立于原子岛玻璃总开关）。 */
+    private void buildIslandWhitelistCard() {
+        heading(I18n.t("实况通知白名单"), true);
+        Card wlCard = card();
+        final Card[] wlGroupRef = new Card[1];
+        boolean wlOn = flag(IslandWhitelist.PROP_ON, "0");
+        wlCard.toggle(
+                I18n.t("开放实况通知白名单"),
+                I18n.t("放行 Android 16 实况通知上岛，需在 LSPosed 勾选「系统框架」并重启"),
+                () -> flag(IslandWhitelist.PROP_ON, "0"),
+                enabled -> {
+                    if (!setSetting(IslandWhitelist.PROP_ON, enabled ? "1" : "0")) return false;
+                    if (wlGroupRef[0] != null) wlGroupRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
+                    if (enabled) ensureSystemFrameworkScope();
+                    return true;
+                });
+        Card wlGroup = wlCard.group();
+        wlGroupRef[0] = wlGroup;
+        final TextView[] appListSummaryRef = new TextView[1];
+        Runnable syncSummary = () -> {
+            if (appListSummaryRef[0] != null) {
+                appListSummaryRef[0].setText(islandWhitelistSummary());
+            }
+        };
+        wlGroup.segmented(
+                I18n.t("放行范围"),
+                null,
+                IslandWhitelist.PROP_MODE,
+                "all",
+                new String[]{"all", "custom"},
+                new String[]{I18n.t("全部应用"), I18n.t("指定应用")},
+                val -> syncSummary.run());
+        appListSummaryRef[0] = wlGroup.linkSummary(
+                I18n.t("应用列表"),
+                islandWhitelistSummary(),
+                () -> startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_ISLAND_WL)));
+        wlGroup.setVisibility(wlOn ? View.VISIBLE : View.GONE);
+        footer(I18n.t("需在对应应用的「应用通知管理」开启「显示实时活动」才会真正上岛；仅支持适配了 Android 16 实况通知的应用。"));
+    }
+
+    private String islandWhitelistSummary() {
+        String mode = Prop.get(IslandWhitelist.PROP_MODE, "all").trim();
+        if ("custom".equalsIgnoreCase(mode)) {
+            int count = IslandWhitelistPage.parsePackages(Prop.get(IslandWhitelist.PROP_PKGS, "")).size();
+            return I18n.f("已选 %d 个应用", count);
+        }
+        return I18n.t("查看已适配应用并前往授权");
+    }
+
+    private void buildIslandWl() {
+        islandWhitelistPage = new IslandWhitelistPage(this, dark, cCard, cTitle, cSummary, cDivider, cAccent, cTrackOff,
+                wlQuery, wlOtherExpanded);
+        root.addView(islandWhitelistPage, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** 普通通知上原子岛分组（独立于原子岛玻璃总开关，无需 system 作用域）。 */
+    private void buildIslandNoticeCard() {
+        heading(I18n.t("普通通知上岛"), true);
+        Card notiCard = card();
+        final Card[] notiGroupRef = new Card[1];
+        boolean notiOn = flag(IslandNotice.PROP_ON, "0");
+        notiCard.toggle(
+                I18n.t("普通通知上岛"),
+                I18n.t("将普通消息通知以胶囊送上原子岛"),
+                IslandNotice.PROP_ON,
+                "0",
+                enabled -> {
+                    if (notiGroupRef[0] != null) {
+                        notiGroupRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
+                    }
+                });
+
+        Card notiGroup = notiCard.group();
+        notiGroupRef[0] = notiGroup;
+
+        final Card[] appsGroupRef = new Card[1];
+        final TextView[] appsSummaryRef = new TextView[1];
+        String mode = Prop.get(IslandNotice.PROP_MODE, "custom").trim();
+        boolean isCustom = !"all".equalsIgnoreCase(mode);
+
+        notiGroup.segmented(
+                I18n.t("生效应用"),
+                null,
+                IslandNotice.PROP_MODE,
+                "custom",
+                new String[]{"custom", "all"},
+                new String[]{I18n.t("指定应用"), I18n.t("全部应用")},
+                val -> {
+                    boolean showApps = !"all".equalsIgnoreCase(val);
+                    if (appsGroupRef[0] != null) {
+                        appsGroupRef[0].setVisibility(showApps ? View.VISIBLE : View.GONE);
+                    }
+                    if (appsSummaryRef[0] != null) {
+                        appsSummaryRef[0].setText(islandNoticeAppsSummary());
+                    }
+                });
+
+        Card appsGroup = notiGroup.group();
+        appsGroupRef[0] = appsGroup;
+        appsSummaryRef[0] = appsGroup.linkSummary(
+                I18n.t("选择应用"),
+                islandNoticeAppsSummary(),
+                () -> startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_ISLAND_NOTI)));
+        appsGroup.setVisibility(isCustom ? View.VISIBLE : View.GONE);
+
+        final Card[] durGroupRef = new Card[1];
+        boolean autoHide = flag(IslandNotice.PROP_AUTO_HIDE, "1");
+        notiGroup.toggle(
+                I18n.t("自动收回"),
+                I18n.t("超时后自动收起胶囊，关闭则常驻直到通知清除"),
+                IslandNotice.PROP_AUTO_HIDE,
+                "1",
+                enabled -> {
+                    if (durGroupRef[0] != null) {
+                        durGroupRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
+                    }
+                });
+
+        Card durGroup = notiGroup.group();
+        durGroupRef[0] = durGroup;
+        durGroup.slider(
+                I18n.t("停留时长"),
+                null,
+                IslandNotice.PROP_DURATION,
+                "5",
+                3f, 15f, 1f, false, 0, "s");
+        durGroup.setVisibility(autoHide ? View.VISIBLE : View.GONE);
+
+        notiGroup.toggle(
+                I18n.t("点击展开大卡"),
+                I18n.t("点击胶囊展开通知详情，关闭则直接打开应用"),
+                IslandNotice.PROP_BIG_CARD,
+                "1");
+        notiGroup.toggle(
+                I18n.t("替代悬浮通知"),
+                I18n.t("上岛时隐藏系统悬浮通知，避免重复弹窗"),
+                IslandNotice.PROP_SUPPRESS_HU,
+                "1");
+        notiGroup.toggle(
+                I18n.t("锁屏显示"),
+                I18n.t("允许普通通知在锁屏状态上岛"),
+                IslandNotice.PROP_LOCKSCREEN,
+                "0");
+
+        notiGroup.setVisibility(notiOn ? View.VISIBLE : View.GONE);
+        footer(I18n.t("自动排除常驻与实况通知，不抢占导航、通话或外卖等实况活动；实时生效无需重启。"));
+    }
+
+    private String islandNoticeAppsSummary() {
+        int count = IslandNoticeAppsPage.parsePackages(Prop.get(IslandNotice.PROP_PKGS, "")).size();
+        return count == 0 ? I18n.t("未选择应用") : I18n.f("已选 %d 个应用", count);
+    }
+
+    private void buildIslandNoti() {
+        islandNoticeAppsPage = new IslandNoticeAppsPage(this, cCard, cTitle, cSummary, cDivider, cAccent, cTrackOff,
+                notiQuery);
+        root.addView(islandNoticeAppsPage, new LinearLayout.LayoutParams(-1, -2));
     }
 
     /** 系统液态玻璃与面板深色染色。 */
@@ -683,6 +880,39 @@ public class SettingsActivity extends Activity {
 
     static final String WRITE_FAIL = "保存失败：未连接 LSPosed 服务";
     private static final String K_NO_AUTOCHECK = "persist.land.updater_no_autocheck", UPDATER = "com.bbk.updater";
+    private static final String SYSTEM_FRAMEWORK = "system";
+
+    /** 「开放实况通知白名单」需要系统框架（system）在作用域里：未勾选时向 LSPosed 申请并提示重启生效。 */
+    private void ensureSystemFrameworkScope() {
+        io.github.libxposed.service.XposedService s = Prop.service();
+        if (s == null) return;
+        try {
+            if (s.getScope().contains(SYSTEM_FRAMEWORK)) return;
+            s.requestScope(java.util.Collections.singletonList(SYSTEM_FRAMEWORK),
+                    new io.github.libxposed.service.XposedService.OnScopeEventListener() {
+                        @Override
+                        public void onScopeRequestApproved(java.util.List<String> approved) {
+                            runOnUiThread(() -> {
+                                if (!isFinishing() && !isDestroyed()) {
+                                    toast(I18n.t("已添加系统框架作用域，重启手机后生效"));
+                                }
+                            });
+                        }
+
+                        @Override
+                        public void onScopeRequestFailed(String message) {
+                            runOnUiThread(() -> {
+                                if (!isFinishing() && !isDestroyed()) {
+                                    toast(I18n.f("请在 LSPosed 中勾选系统框架（%s）后重启手机", SYSTEM_FRAMEWORK));
+                                }
+                            });
+                        }
+                    });
+        } catch (Throwable t) {
+            Log.w(TAG, "request system framework scope: " + t);
+            toast(I18n.f("请在 LSPosed 中勾选系统框架（%s）后重启手机", SYSTEM_FRAMEWORK));
+        }
+    }
 
     /** 「禁止检查更新」需要系统升级在作用域里：旧版本升级上来的用户没有勾选时向 LSPosed 申请。 */
     private void ensureUpdaterScope() {
@@ -1181,6 +1411,8 @@ public class SettingsActivity extends Activity {
         bar.addView(backBtn, bl);
 
         String barTitle = island ? I18n.t("原子岛")
+                : islandWl ? I18n.t("实况通知白名单")
+                : islandNoti ? I18n.t("选择应用")
                 : sysglass ? I18n.t("系统液态玻璃")
                 : nc ? I18n.t("通知中心")
                 : sb ? I18n.t("状态栏")
@@ -1329,8 +1561,16 @@ public class SettingsActivity extends Activity {
         return c;
     }
 
+    PressRow createPressRow() {
+        return new PressRow(this);
+    }
+
+    Switch createSwitch() {
+        return new Switch(this);
+    }
+
     /** 行：按下 200ms 淡入高亮、松开 350ms 淡出（OriginUI vclickdrawable 节奏）。 */
-    private final class PressRow extends LinearLayout {
+    final class PressRow extends LinearLayout {
         private float a;
         private ValueAnimator an;
         private final Paint p = new Paint();
@@ -1452,11 +1692,11 @@ public class SettingsActivity extends Activity {
             return box;
         }
 
-        private void row(String title, String summary, View widget, View.OnClickListener click) {
-            row(text(title, 16, cTitle, false), summary, widget, click);
+        private TextView row(String title, String summary, View widget, View.OnClickListener click) {
+            return row(text(title, 16, cTitle, false), summary, widget, click);
         }
 
-        private void row(TextView title, String summary, View widget, View.OnClickListener click) {
+        private TextView row(TextView title, String summary, View widget, View.OnClickListener click) {
             divider();
             PressRow r = new PressRow(getContext());
             r.setOrientation(HORIZONTAL);
@@ -1467,11 +1707,12 @@ public class SettingsActivity extends Activity {
             texts.setOrientation(VERTICAL);
             title.setLineSpacing(dp(2), 1f);
             texts.addView(title);
+            TextView summaryView = null;
             if (summary != null) {
-                TextView s = text(summary, 13, cSummary, false);
-                s.setLineSpacing(dp(2), 1f);
-                s.setPadding(0, dp(3), 0, 0);
-                texts.addView(s);
+                summaryView = text(summary, 13, cSummary, false);
+                summaryView.setLineSpacing(dp(2), 1f);
+                summaryView.setPadding(0, dp(3), 0, 0);
+                texts.addView(summaryView);
             }
             r.addView(texts, new LayoutParams(0, -2, 1f));
             if (widget != null) {
@@ -1486,6 +1727,7 @@ public class SettingsActivity extends Activity {
                 r.setFocusable(false);
             }
             addView(r, new LayoutParams(-1, -2));
+            return summaryView;
         }
 
         void toggle(String title, String summary, String key, String def) {
@@ -1517,12 +1759,19 @@ public class SettingsActivity extends Activity {
 
         /** 分段滑动选择（参考 pd2425re「应用主题」）：点按或拖动色块切换，选中即写入。 */
         void segmented(String title, String summary, String key, String def, String[] vals, String[] labels) {
+            segmented(title, summary, key, def, vals, labels, null);
+        }
+
+        void segmented(String title, String summary, String key, String def, String[] vals, String[] labels,
+                       java.util.function.Consumer<String> onChanged) {
             LinearLayout box = block(title, summary, null);
             int i = indexOf(vals, Prop.get(key, def).trim());
             if (i < 0) i = Math.max(0, indexOf(vals, def)); // 已移除的旧值改显示默认项
             Segmented s = new Segmented(getContext(), labels, i);
             s.onPick = which -> {
-                if (!setSetting(key, vals[which])) {
+                if (setSetting(key, vals[which])) {
+                    if (onChanged != null) onChanged.accept(vals[which]);
+                } else {
                     toast(I18n.t(WRITE_FAIL));
                     int current = indexOf(vals, Prop.get(key, def).trim());
                     s.select(current < 0 ? Math.max(0, indexOf(vals, def)) : current, true);
@@ -1539,6 +1788,11 @@ public class SettingsActivity extends Activity {
          */
         void slider(String title, String summary, String key, String def, float min, float max, float step,
                     boolean allowDefault, int decimals) {
+            slider(title, summary, key, def, min, max, step, allowDefault, decimals, null);
+        }
+
+        void slider(String title, String summary, String key, String def, float min, float max, float step,
+                    boolean allowDefault, int decimals, String unit) {
             TextView val = text("", 13.5f, cSummary, 500);
             val.setGravity(Gravity.CENTER);
             val.setSingleLine(true);
@@ -1572,7 +1826,9 @@ public class SettingsActivity extends Activity {
             };
             final int defIdx = toIdx.applyAsInt(def);
             final String defaultLabel = I18n.t("默认");
-            java.util.function.IntFunction<String> label = idx -> allowDefault && idx == 0 ? defaultLabel : raw.apply(idx);
+            final String suffix = unit == null ? "" : unit;
+            java.util.function.IntFunction<String> label = idx -> allowDefault && idx == 0
+                    ? defaultLabel : raw.apply(idx) + suffix;
             java.util.function.IntConsumer paintVal = idx -> {
                 val.setText(label.apply(idx));
                 boolean modified = idx != defIdx;
@@ -1691,6 +1947,11 @@ public class SettingsActivity extends Activity {
             row(title, summary, withChevron(null), v -> go.run());
         }
 
+        /** 跳转行并返回摘要 TextView，便于联动刷新摘要。 */
+        TextView linkSummary(String title, String summary, Runnable go) {
+            return row(title, summary, withChevron(null), v -> go.run());
+        }
+
         /** 警示操作行（如清除参数包 / 清除自选图片）：红色标题 + 摘要 + 右箭头。 */
         void dangerLink(String title, String summary, Runnable go) {
             row(text(title, 16, cDanger, false), summary, withChevron(null), v -> go.run());
@@ -1802,7 +2063,7 @@ public class SettingsActivity extends Activity {
     }
 
     /** OS7 开关：细轨道 + 白色圆钮（开：强调色描边环 / 关：灰色描边环），带过渡动画。 */
-    private final class Switch extends View {
+    final class Switch extends View {
         boolean checked;
         float pos;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -3242,6 +3503,12 @@ public class SettingsActivity extends Activity {
                 }
             }
             return false;
+        }
+
+        /** 写入长字符串或列表值（如逗号分隔的白名单包名列表，可为空串），同步提交便于返回上一页立即读取。 */
+        static boolean setRaw(String key, String value) {
+            if (key == null || value == null || !key.matches("persist\\.land\\.[a-z_]+")) return false;
+            return edit(e -> e.putString(rk(key), value));
         }
     }
 }

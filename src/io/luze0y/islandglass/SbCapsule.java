@@ -131,11 +131,21 @@ final class SbCapsule {
     private int fg = Color.WHITE;
     private float dark;
 
-    private Field fIgnored, fIsland;
+    /** 原子岛挤压渐进隐藏档位：0 全显 → 1 隐藏电池温度 → 2 隐藏温度与网速 → 3 仅保留固定大小电池圆环。 */
+    private static final int TIER_FULL = 0, TIER_NO_TEMP = 1, TIER_NO_SPEED = 2, TIER_RING_ONLY = 3;
+    /** 原子岛与右侧状态栏内容之间的最小安全间距（dp）。 */
+    private static final float ISLAND_GAP_DP = 4f;
+    /** 空间恢复时的宽度回滞（dp）与时间防抖（ms），避免原子岛动画回弹导致闪烁。 */
+    private static final float RECOVER_HYST_DP = 6f;
+    private static final long RECOVER_DELAY_MS = 180L;
+    private static final int ICON_STATE_HIDDEN = 2;
+
+    private Field fIgnored, fIsland, fAvoidTx, fSafetyMargin, fLayoutStates;
+    private Field fStateVis, fStateX, fStateAlpha, fStateIslandAnim;
     private Method mIconVisible, mSlot;
     private Method mGetTint, mInAreas;
     private WeakReference<View> wPsbv = new WeakReference<>(null), wBattery = new WeakReference<>(null),
-            wClock = new WeakReference<>(null);
+            wClock = new WeakReference<>(null), wEndSide = new WeakReference<>(null);
     private WeakReference<ViewGroup> wSys = new WeakReference<>(null), wIcons = new WeakReference<>(null);
     private WeakReference<Cap> wCap = new WeakReference<>(null);
     private WeakReference<Bg> wBg = new WeakReference<>(null);
@@ -143,6 +153,19 @@ final class SbCapsule {
     private boolean hidBattery, selfSet;
     private volatile int clockWant = View.VISIBLE; // 系统最近一次要求的时钟可见性
     private final int[] locA = new int[2], locB = new int[2];
+
+    // 原子岛挤压状态（主线程访问）
+    private int squeezeTier = TIER_FULL;
+    private int pendingRecoverTier = -1;
+    private boolean islandActive;
+    private float islandEdgeScreen = Float.NaN;
+    private float lastIslandEdge = Float.NaN;
+    private final Runnable recoverTick = () -> {
+        int target = pendingRecoverTier;
+        pendingRecoverTier = -1;
+        if (!on || target < 0 || target >= squeezeTier) return;
+        syncSqueeze(true);
+    };
 
     private static Method mSetMaterial, mClear, mRegion, mAlpha, mFps, mLight, mGlass, mCustom13;
 
@@ -205,6 +228,18 @@ final class SbCapsule {
         fIgnored = findField(sic, "mIgnoredSlots");
         if (fIgnored == null) throw new NoSuchFieldException("StatusIconContainer.mIgnoredSlots");
         fIsland = findField(sic, "mAtomIslandWidth"); // BlockableLinearLayout：原子岛当前宽度（以挖孔为中心）
+        fAvoidTx = findField(sic, "mAvoidTranslationX"); // BlockableLinearLayout：原子岛相对屏幕中心的水平偏移
+        fSafetyMargin = findField(sic, "mIslandSafetyMargin"); // BlockableLinearLayout：系统原子岛避让安全间距
+        fLayoutStates = findField(sic, "mLayoutStates");
+        try {
+            Class<?> iconState = cl.loadClass(SIC + "$StatusIconState");
+            fStateVis = findField(iconState, "visibleState");
+            fStateX = findField(iconState, "mXTranslation");
+            fStateAlpha = findField(iconState, "mAlpha");
+            fStateIslandAnim = findField(iconState, "islandAnimationStatus");
+        } catch (Throwable t) {
+            Log.w(TAG, "sb capsule: StatusIconState fields unavailable", t);
+        }
         try {
             Class<?> disp = cl.loadClass("com.android.systemui.statusbar.StatusIconDisplayable");
             mIconVisible = disp.getMethod("isIconVisible");
@@ -242,6 +277,44 @@ final class SbCapsule {
             else if (keyguardBar != null) keyguardBar.beforeMeasure(v);
             return chain.proceed();
         });
+
+        // 原子岛宽度/状态由系统原生 AIDL 同步进 BlockableLinearLayout，变更时立即重新计算右侧挤压档位
+        try {
+            Method onWidth = findMethod(sic, "onIslandWidthChangedListener", float.class, float.class, String.class);
+            if (onWidth != null) {
+                module.hook(onWidth).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object r = chain.proceed();
+                    if (on && chain.getThisObject() == wIcons.get()) onIslandBoundsChanged();
+                    return r;
+                });
+            }
+            Method onState = findMethod(sic, "onStateChanged", int.class, int.class);
+            if (onState != null) {
+                module.hook(onState).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object r = chain.proceed();
+                    if (on && chain.getThisObject() == wIcons.get()) onIslandBoundsChanged();
+                    return r;
+                });
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "sb capsule: island listener hooks unavailable", t);
+        }
+
+        // 优先级 1：原子岛挤压时先让步隐藏 statusIcons 中的次要原生图标（早于温度/网速/时间）
+        try {
+            Method calcTrans = findMethod(sic, "calculateIconTranslations");
+            if (calcTrans != null) {
+                module.hook(calcTrans).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object r = chain.proceed();
+                    if (on && chain.getThisObject() == wIcons.get()) {
+                        applyIconPriorityYield((ViewGroup) chain.getThisObject());
+                    }
+                    return r;
+                });
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "sb capsule: calculateIconTranslations hook unavailable", t);
+        }
 
         Method clockVis = cl.loadClass(CLOCK).getDeclaredMethod("setVisibility", int.class);
         module.hook(clockVis).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -369,13 +442,21 @@ final class SbCapsule {
 
         added.clear();
         hidBattery = false;
+        cancelRecover();
+        squeezeTier = TIER_FULL;
+        islandActive = false;
+        islandEdgeScreen = Float.NaN;
+        lastIslandEdge = Float.NaN;
         View clock = idClock == 0 ? null : psbv.findViewById(idClock);
+        int idEnd = res.getIdentifier("status_bar_end_side_container", "id", SYSUI);
+        View endSide = idEnd == 0 ? null : psbv.findViewById(idEnd);
         clockWant = clock != null ? clock.getVisibility() : View.VISIBLE;
         wPsbv = new WeakReference<>(psbv);
         wSys = new WeakReference<>(ll);
         wIcons = new WeakReference<>((ViewGroup) icons);
         wBattery = new WeakReference<>(bat);
         wClock = new WeakReference<>(clock);
+        wEndSide = new WeakReference<>(endSide);
         wCap = new WeakReference<>(cap);
         wBg = new WeakReference<>(bg);
         sBg = new WeakReference<>(bg);
@@ -390,8 +471,17 @@ final class SbCapsule {
         Bg bg = wBg.get();
         ViewGroup icons = wIcons.get();
         if (cap == null || bg == null || icons == null) return;
+        cancelRecover();
         cap.setVisibility(on ? View.VISIBLE : View.GONE);
         bg.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (!on) {
+            squeezeTier = TIER_FULL;
+            islandActive = false;
+            islandEdgeScreen = Float.NaN;
+            lastIslandEdge = Float.NaN;
+            cap.setTranslationX(0f);
+            cap.setSqueezeTier(TIER_FULL, false);
+        }
         ViewGroup.LayoutParams p = cap.getLayoutParams();
         if (p instanceof LinearLayout.LayoutParams) {
             int m = 0; // 与其他图标紧挨，间距由内容自身的左留白提供
@@ -413,6 +503,8 @@ final class SbCapsule {
         }
         syncIgnored(icons, on, added, true);
         cap.reload();
+        if (on) syncSqueeze(true);
+        else icons.requestLayout();
         bg.applyMaterial(true);
     }
 
@@ -471,7 +563,7 @@ final class SbCapsule {
         alignY(cap, capTarget);
         // 单行读数沿用左侧时钟的文字基线，图标继续对齐胶囊中心。
         float baseline = Float.NaN;
-        if (!hideClock && (showSpeed != showTemp)) {
+        if (cap.isSingleLineSmallReadout()) {
             View clock = wClock.get();
             if (clock != null && clock.isShown() && clock.getHeight() > 0) {
                 int clockBaseline = clock.getBaseline();
@@ -483,6 +575,177 @@ final class SbCapsule {
             }
         }
         cap.setReadoutBaseline(baseline);
+    }
+
+    // ---------------- 原子岛挤压避让 ----------------
+
+    private void cancelRecover() {
+        pendingRecoverTier = -1;
+        MAIN.removeCallbacks(recoverTick);
+    }
+
+    /** 原子岛宽度或状态变化时立即触发挤压重算（与 SystemUI 原生 AIDL 回调同帧）。 */
+    private void onIslandBoundsChanged() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            syncSqueeze(false);
+        } else {
+            MAIN.post(() -> {
+                if (on) syncSqueeze(false);
+            });
+        }
+    }
+
+    /**
+     * 计算右侧安全区可用宽度，并按优先级决定挤压隐藏档位：
+     *   1. 次要系统状态图标（statusIcons 中与原子岛冲突的图标，以及进入读数隐藏档位后的全部次要图标）；
+     *   2. 电池温度（TIER_NO_TEMP）；
+     *   3. 网速（TIER_NO_SPEED）；
+     *   4. 右侧时间（TIER_RING_ONLY）；
+     *   5. 电池圆环永远保留且不缩放、不挤出右侧安全边界。
+     * 空间收窄时立即降级，空间恢复时带 RECOVER_HYST_DP 空间回滞与 RECOVER_DELAY_MS 时间防抖。
+     * 返回 true 表示档位变更并请求了 Cap 重新布局（本帧跳过绘制，避免重叠闪烁）。
+     */
+    private boolean syncSqueeze(boolean allowRecoverNow) {
+        if (!on) return false;
+        Cap cap = wCap.get();
+        ViewGroup sys = wSys.get();
+        ViewGroup icons = wIcons.get();
+        View ps = wPsbv.get();
+        if (cap == null || sys == null || icons == null || ps == null || !ps.isAttachedToWindow()) return false;
+        if (ps.getWidth() <= 0 || sys.getWidth() <= 0) return false;
+
+        View endRef = wEndSide.get();
+        if (endRef == null || endRef.getWidth() <= 0) endRef = sys;
+
+        ps.getLocationOnScreen(locB);
+        endRef.getLocationOnScreen(locA);
+        float endLeft0 = locA[0] - endRef.getTranslationX();
+        float endRight0 = endLeft0 + endRef.getWidth();
+        boolean rtl = sys.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+
+        float safeLeft = Math.max(locB[0] + ps.getPaddingLeft(), endLeft0);
+        float safeRight = Math.min(locB[0] + ps.getWidth() - ps.getPaddingRight(), endRight0);
+
+        float islandW = readFloat(icons, fIsland, 0f);
+        float avoidTx = readFloat(icons, fAvoidTx, 0f);
+        float sysMargin = readFloat(icons, fSafetyMargin, 0f);
+        boolean active = islandW > 0.5f;
+        float edge = Float.NaN;
+        float availW;
+        if (active) {
+            float gap = Math.max(sysMargin, px(ps, ISLAND_GAP_DP));
+            float screenCenter = ps.getResources().getDisplayMetrics().widthPixels / 2f;
+            if (!rtl) {
+                edge = screenCenter + islandW / 2f + avoidTx + gap;
+                availW = Math.max(0f, safeRight - Math.max(safeLeft, edge));
+            } else {
+                edge = screenCenter - islandW / 2f + avoidTx - gap;
+                availW = Math.max(0f, Math.min(safeRight, edge) - safeLeft);
+            }
+        } else {
+            availW = Math.max(0f, safeRight - safeLeft);
+        }
+
+        boolean edgeChanged = active != islandActive
+                || (active && (Float.isNaN(lastIslandEdge) || Math.abs(edge - lastIslandEdge) > 0.5f));
+        islandActive = active;
+        islandEdgeScreen = edge;
+
+        int h = cap.getHeight() > 0 ? cap.getHeight() : contentPx();
+        if (h <= 0) return false;
+        cap.ensureTierWidths(h);
+
+        int wantDown = cap.pickTier(availW);
+        int nextTier = squeezeTier;
+        if (wantDown > squeezeTier) {
+            cancelRecover();
+            nextTier = wantDown;
+        } else if (wantDown < squeezeTier) {
+            float hyst = active ? px(ps, RECOVER_HYST_DP) : 0f;
+            int wantUp = cap.pickTier(Math.max(0f, availW - hyst));
+            if (wantUp < squeezeTier) {
+                if (allowRecoverNow) {
+                    cancelRecover();
+                    nextTier = wantUp;
+                } else if (pendingRecoverTier != wantUp) {
+                    pendingRecoverTier = wantUp;
+                    MAIN.removeCallbacks(recoverTick);
+                    MAIN.postDelayed(recoverTick, RECOVER_DELAY_MS);
+                }
+            } else {
+                cancelRecover();
+            }
+        } else {
+            cancelRecover();
+        }
+
+        boolean tierChanged = nextTier != squeezeTier;
+        if (tierChanged) {
+            squeezeTier = nextTier;
+            cap.setSqueezeTier(nextTier, true);
+        }
+        if (tierChanged || edgeChanged) {
+            lastIslandEdge = active ? edge : Float.NaN;
+            if (!icons.isLayoutRequested()) icons.requestLayout();
+            Bg bg = wBg.get();
+            if (bg != null) bg.invalidate();
+        }
+        return tierChanged && cap.isLayoutRequested();
+    }
+
+    /**
+     * 在 StatusIconContainer.calculateIconTranslations() 之后执行：
+     * 当 Cap 已隐藏任一读数（squeezeTier > 0），或某原生图标侵入原子岛安全边界时，优先让步隐藏该次要图标。
+     */
+    private void applyIconPriorityYield(ViewGroup icons) {
+        if (fLayoutStates == null || fStateVis == null || fStateX == null) return;
+        if (squeezeTier == TIER_FULL && !islandActive) return;
+        List<?> states;
+        try {
+            Object raw = fLayoutStates.get(icons);
+            if (!(raw instanceof List<?>)) return;
+            states = (List<?>) raw;
+        } catch (Throwable t) {
+            return;
+        }
+        int n = states.size();
+        if (n == 0) return;
+        icons.getLocationOnScreen(locA);
+        float iconsLeft0 = locA[0] - icons.getTranslationX();
+        boolean rtl = icons.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        boolean hideAll = squeezeTier > TIER_FULL;
+        boolean checkEdge = !hideAll && islandActive && !Float.isNaN(islandEdgeScreen);
+        try {
+            for (int i = 0; i < n; i++) {
+                Object st = states.get(i);
+                if (st == null) continue;
+                if (fStateVis.getInt(st) == ICON_STATE_HIDDEN) continue;
+                boolean yield = hideAll;
+                if (!yield && checkEdge) {
+                    float x = fStateX.getFloat(st);
+                    yield = rtl ? (iconsLeft0 + x > islandEdgeScreen) : (iconsLeft0 + x < islandEdgeScreen);
+                }
+                if (yield) {
+                    fStateVis.setInt(st, ICON_STATE_HIDDEN);
+                    if (fStateAlpha != null) fStateAlpha.setFloat(st, 0f);
+                    if (fStateIslandAnim != null) fStateIslandAnim.setInt(st, 0);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static float readFloat(Object obj, Field f, float def) {
+        if (obj == null || f == null) return def;
+        try {
+            Object v = f.get(obj);
+            if (v instanceof Number) {
+                float val = ((Number) v).floatValue();
+                return Float.isFinite(val) ? val : def;
+            }
+        } catch (Throwable ignored) {
+        }
+        return def;
     }
 
     private void alignY(View v, float target) {
@@ -668,6 +931,7 @@ final class SbCapsule {
             if (!on) return true;
             syncBattery();
             if (syncHeight()) return false;
+            if (syncSqueeze(false)) return false;
             alignAll();
             update();
             return true;
@@ -692,6 +956,7 @@ final class SbCapsule {
         @Override
         protected void onDetachedFromWindow() {
             getViewTreeObserver().removeOnPreDrawListener(pre);
+            cancelRecover();
             applied = false;
             material = false;
             super.onDetachedFromWindow();
@@ -745,8 +1010,12 @@ final class SbCapsule {
         }
 
         private void pushRegion() {
-            if (!material || region.isEmpty()) return;
-            tryInvoke(mRegion, new RectF(region), region.height() / 2f);
+            if (!material) return;
+            if (region.isEmpty()) {
+                tryInvoke(mRegion, new RectF(), 0f);
+            } else {
+                tryInvoke(mRegion, new RectF(region), region.height() / 2f);
+            }
         }
 
         /** 自身、system_icons 与自绘内容的累计透明度：下拉面板、原子岛等让状态栏图标淡出时胶囊跟着淡出。 */
@@ -770,20 +1039,73 @@ final class SbCapsule {
         }
 
         /**
-         * 每帧：玻璃区域为整个视图宽度（左右各留 6dp）的长胶囊。
-         * 原子岛展开到胶囊内容左端时，把内容整体向右推（超出屏幕的部分被裁掉），像被原子岛挤出去；不缩放文字。
+         * 每帧：
+         * 1. 确保 Cap 绝不被任何父容器位移（如充电原子岛对 system_icons 的 translationX）推到状态栏安全边界之外；
+         * 2. 无原子岛时玻璃区域为状态栏全宽（左右各留 6dp）；原子岛展开时玻璃区域收束到原子岛外侧的右侧内容区，
+         *    与原子岛留出安全间距，避免双层液态玻璃重叠打架。
          */
         void update() {
             ViewGroup sys = wSys.get();
             Cap cap = wCap.get();
-            if (sys == null || cap == null || cap.visW <= 0) return;
+            View ps = wPsbv.get();
+            if (sys == null || cap == null || ps == null || cap.visW <= 0) return;
             getLocationInWindow(wa);
-            float capL0 = xOf(cap) - cap.getTranslationX(); // 布局位置，不含本模块的右移
-            float isl = islandRight();
-            float push = isl == -Float.MAX_VALUE ? 0f : Math.max(0f, isl - capL0 - cap.contentLeft());
-            if (Math.abs(cap.getTranslationX() - push) > 0.5f) cap.setTranslationX(push);
+            boolean rtl = sys.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+
+            // 硬性不变量 B：绝不用正 translationX 把电池圆环顶出屏幕；若父容器向右平移导致越界则反向钳制回安全区内
+            float capL0 = xOf(cap) - cap.getTranslationX();
+            float clampTx;
+            if (!rtl) {
+                float safeRightBg = Math.max(0f, getWidth() - ps.getPaddingRight());
+                clampTx = Math.min(0f, safeRightBg - (capL0 + cap.getWidth()));
+            } else {
+                float safeLeftBg = Math.max(0f, ps.getPaddingLeft());
+                clampTx = Math.max(0f, safeLeftBg - capL0);
+            }
+            if (Math.abs(cap.getTranslationX() - clampTx) > 0.5f) cap.setTranslationX(clampTx);
+
             float m = px(this, 6);
-            tmpRegion.set(m, 0, Math.max(m, getWidth() - m), getHeight());
+            if (!islandActive || Float.isNaN(islandEdgeScreen)) {
+                tmpRegion.set(m, 0, Math.max(m, getWidth() - m), getHeight());
+            } else {
+                getLocationOnScreen(locB);
+                float edgeBg = islandEdgeScreen - locB[0];
+                float capLeft = capL0 + clampTx;
+                float capRight = capLeft + cap.getWidth();
+                float padOuter = px(this, 6), padInner = px(this, 8);
+                ViewGroup icons = wIcons.get();
+                if (!rtl) {
+                    float contentLeft = capLeft + cap.contentLeft();
+                    if (squeezeTier == TIER_FULL && icons != null) {
+                        for (int i = 0, n = icons.getChildCount(); i < n; i++) {
+                            View ch = icons.getChildAt(i);
+                            if (ch.getVisibility() == VISIBLE && ch.getAlpha() > 0.05f && ch.getWidth() > 0) {
+                                float cx = xOf(ch);
+                                if (cx >= edgeBg - 1f && cx < contentLeft) contentLeft = cx;
+                            }
+                        }
+                    }
+                    float r = Math.min(getWidth() - m, Math.max(capRight + padOuter, capRight));
+                    float l = Math.max(edgeBg, contentLeft - padInner);
+                    if (r - l < getHeight() * 0.6f) tmpRegion.setEmpty();
+                    else tmpRegion.set(l, 0, r, getHeight());
+                } else {
+                    float contentRight = capRight - cap.contentLeft();
+                    if (squeezeTier == TIER_FULL && icons != null) {
+                        for (int i = 0, n = icons.getChildCount(); i < n; i++) {
+                            View ch = icons.getChildAt(i);
+                            if (ch.getVisibility() == VISIBLE && ch.getAlpha() > 0.05f && ch.getWidth() > 0) {
+                                float cr = xOf(ch) + ch.getWidth();
+                                if (cr <= edgeBg + 1f && cr > contentRight) contentRight = cr;
+                            }
+                        }
+                    }
+                    float l = Math.max(m, Math.min(capLeft - padOuter, capLeft));
+                    float r = Math.min(edgeBg, contentRight + padInner);
+                    if (r - l < getHeight() * 0.6f) tmpRegion.setEmpty();
+                    else tmpRegion.set(l, 0, r, getHeight());
+                }
+            }
             float a = effAlpha(sys, cap);
             if (!tmpRegion.equals(region) || Math.abs(a - lastAlpha) > 0.004f) diag(tmpRegion, a, sys, cap);
             if (!tmpRegion.equals(region)) {
@@ -800,21 +1122,6 @@ final class SbCapsule {
             } else if (Math.abs(getAlpha() - a) > 0.004f) {
                 setAlpha(a);
             }
-        }
-
-        /** 原子岛右沿（本视图坐标，含 2dp 间距）；没有原子岛时为负无穷。原子岛以屏幕水平中心（挖孔）为中心。 */
-        private float islandRight() {
-            ViewGroup icons = wIcons.get();
-            if (fIsland == null || icons == null) return -Float.MAX_VALUE;
-            float w;
-            try {
-                w = ((Number) fIsland.get(icons)).floatValue();
-            } catch (Throwable t) {
-                return -Float.MAX_VALUE;
-            }
-            if (!(w > 0)) return -Float.MAX_VALUE;
-            getLocationOnScreen(locB);
-            return getResources().getDisplayMetrics().widthPixels / 2f + w / 2f + px(this, 2) - locB[0];
         }
 
         private long diagT;
@@ -885,14 +1192,75 @@ final class SbCapsule {
         private Network defNet;
         private int wifi2 = -1; // 副 Wi-Fi 信号格数，没有副 Wi-Fi 时为 -1
 
-        // 几何（本视图坐标）。左侧文字区自然宽度 Lw（含内边距与到圆环的间距），圆环区宽度 Rw（不缩放）
+        // 几何（本视图坐标）。左侧文字区宽度 Lw（按当前挤压档位），圆环区宽度 Rw（永不缩放）
         private float H, padL, ringPadL, ringPadR, Lw, Rw;
         private float readoutBaseline = Float.NaN;
-        float visW;            // 实际宽度 = Rw + Lw（始终按自然宽度，不缩放）
+        float visW;            // 实际宽度 = Rw + Lw
+        private final float[] tierW = new float[4];
+        private int capSqueezeTier = TIER_FULL;
+        private int tierH = -1;
+        private float tierDensity = -1f;
+        private boolean tierDirty = true;
 
-        /** 第一个可见内容（文字，没有文字时为圆环）左端 x（本视图坐标）：原子岛挤压时贴着它推。 */
+        /** 第一个可见内容（文字，没有文字时为圆环）左端 x（本视图坐标）。 */
         float contentLeft() {
             return Lw > 0 ? padL : ringPadL;
+        }
+
+        boolean isSingleLineSmallReadout() {
+            return !keyguard && !hideClock && capSqueezeTier == TIER_FULL && (showSpeed != showTemp);
+        }
+
+        void setSqueezeTier(int tier, boolean relayout) {
+            if (capSqueezeTier == tier) return;
+            capSqueezeTier = tier;
+            if (relayout) {
+                requestLayout();
+                invalidate();
+            }
+        }
+
+        void ensureTierWidths(int h) {
+            if (keyguard || h <= 0) return;
+            float d = getResources().getDisplayMetrics().density;
+            if (!tierDirty && tierH == h && Float.compare(tierDensity, d) == 0) return;
+            tierH = h;
+            tierDensity = d;
+            tierDirty = false;
+            glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
+            float glyphW = glyph.width();
+            float rPadR = h * 0.12f;
+            for (int t = TIER_FULL; t <= TIER_RING_ONLY; t++) {
+                tierW[t] = measureTierWidth(h, glyphW, rPadR, t);
+            }
+            applyReadoutsForTier(h, capSqueezeTier);
+        }
+
+        private float measureTierWidth(int h, float glyphW, float rPadR, int tier) {
+            applyReadoutsForTier(h, tier);
+            boolean empty = readouts.width() <= 0f;
+            float pL = empty ? 0f : h * 0.1f;
+            float rPadL = empty ? (tier > TIER_FULL ? 0f : h * 0.1f) : 0f;
+            float lw = empty ? 0f : pL + readouts.width() + h * 0.06f;
+            float rw = rPadL + glyphW + rPadR;
+            return lw + rw;
+        }
+
+        private void applyReadoutsForTier(int h, int tier) {
+            boolean c = hideClock && tier < TIER_RING_ONLY;
+            boolean s = showSpeed && tier < TIER_NO_SPEED;
+            boolean tp = showTemp && tier < TIER_NO_TEMP;
+            boolean hidSomething = (showTemp && !tp) || (showSpeed && !s) || (hideClock && !c);
+            readouts.configure(h, textK, c, s, tp, hidSomething);
+        }
+
+        /** 返回能完整装入 availW 的最低隐藏档位（0..3）；连时钟+圆环都放不下时返回 TIER_RING_ONLY。 */
+        int pickTier(float availW) {
+            if (keyguard) return TIER_FULL;
+            for (int t = TIER_FULL; t < TIER_RING_ONLY; t++) {
+                if (tierW[t] <= availW + 0.5f) return t;
+            }
+            return TIER_RING_ONLY;
         }
 
         // 网速采样
@@ -1148,6 +1516,8 @@ final class SbCapsule {
         @Override
         protected void onConfigurationChanged(Configuration cfg) {
             super.onConfigurationChanged(cfg);
+            tierDirty = true;
+            if (!keyguard) cancelRecover();
             updateTime();
             requestLayout();
         }
@@ -1189,6 +1559,7 @@ final class SbCapsule {
         }
 
         void reload() {
+            tierDirty = true;
             lastBytes = -1;
             if (!keyguard) {
                 removeCallbacks(tick);
@@ -1341,15 +1712,19 @@ final class SbCapsule {
             invalidate();
         }
 
-        private void geom(int h) {
+        private void geom(int h, int tier) {
             H = h;
-            if (!keyguard) readouts.configure(H, textK, hideClock, showSpeed, showTemp);
-            glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
-            boolean empty = readouts.width() <= 0f;
-            padL = empty ? 0 : H * 0.1f;
-            ringPadL = empty ? H * 0.1f : 0;
+            if (!keyguard) {
+                ensureTierWidths(h);
+                applyReadoutsForTier(h, tier);
+            } else {
+                glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
+            }
+            boolean empty = keyguard || readouts.width() <= 0f;
+            padL = empty ? 0f : H * 0.1f;
+            ringPadL = empty ? (!keyguard && tier > TIER_FULL ? 0f : H * 0.1f) : 0f;
             ringPadR = H * 0.12f;
-            Lw = empty ? 0 : padL + readouts.width() + H * 0.06f;
+            Lw = empty ? 0f : padL + readouts.width() + H * 0.06f;
             Rw = ringPadL + glyph.width() + ringPadR;
         }
 
@@ -1361,10 +1736,21 @@ final class SbCapsule {
                 setMeasuredDimension(0, h);
                 return;
             }
-            geom(h);
-            // 始终按自然宽度：其他图标（蓝牙、闹钟等）放不下时由系统图标容器自己收起，胶囊内容不缩放
+            int tier = keyguard ? TIER_FULL : capSqueezeTier;
+            if (!keyguard && MeasureSpec.getMode(wSpec) != MeasureSpec.UNSPECIFIED) {
+                int maxW = MeasureSpec.getSize(wSpec);
+                ensureTierWidths(h);
+                int fitTier = pickTier(maxW);
+                if (fitTier > tier) {
+                    tier = fitTier;
+                    capSqueezeTier = tier;
+                    squeezeTier = tier;
+                }
+            }
+            geom(h, tier);
+            // 电池圆环大小（glyph.width()）永不缩放；仅通过挤压档位渐进隐藏次要读数
             visW = Rw + Lw;
-            if (DEBUG) Log.i(TAG, "sb capsule measure Lw=" + Lw + " Rw=" + Rw);
+            if (DEBUG) Log.i(TAG, "sb capsule measure tier=" + tier + " Lw=" + Lw + " Rw=" + Rw);
             setMeasuredDimension((int) Math.ceil(visW), h);
         }
 
@@ -1473,6 +1859,18 @@ final class SbCapsule {
                 f.setAccessible(true);
                 return f;
             } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Method findMethod(Class<?> c, String name, Class<?>... types) {
+        for (; c != null; c = c.getSuperclass()) {
+            try {
+                Method m = c.getDeclaredMethod(name, types);
+                m.setAccessible(true);
+                return m;
+            } catch (NoSuchMethodException ignored) {
             }
         }
         return null;

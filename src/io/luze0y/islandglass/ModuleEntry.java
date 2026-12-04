@@ -20,6 +20,7 @@ import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam;
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam;
+import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam;
 
 /**
  * 原子岛（SystemUI 插件 com.vivo.systemuiplugin 内的 DynamicCapsuleContainer）全程使用系统玻璃材质 409~412，跟随深浅色。
@@ -55,6 +56,7 @@ public class ModuleEntry extends XposedModule {
     private static volatile boolean DEBUG = "1".equals(sysProp("persist.land.island_glass_debug", "0").trim()); // onModuleLoaded 后按远程偏好刷新
 
     private String processName = "";
+    private volatile boolean systemServer;
     private Method setMaterial;
     private volatile boolean configHooked;
     private final Map<View, Integer> applied = Collections.synchronizedMap(new WeakHashMap<>());
@@ -78,8 +80,15 @@ public class ModuleEntry extends XposedModule {
     @Override
     public void onModuleLoaded(ModuleLoadedParam param) {
         processName = param.getProcessName();
-        Log.e(TAG, "onModuleLoaded process=" + processName + " api=" + safeApi());
+        systemServer = param.isSystemServer()
+                || "system".equals(processName)
+                || "android".equals(processName)
+                || "system_server".equals(processName);
+        Log.e(TAG, "onModuleLoaded process=" + processName + " sys=" + systemServer + " api=" + safeApi());
         Conf.init(this, processName); // 远程偏好：模块界面无 root 修改配置
+        IslandWhitelist.init();
+        if (systemServer) return; // system_server 严格隔离：绝不初始化 SystemGlass 或任何 UI Hook
+        IslandNotice.init();
         DEBUG = "1".equals(sysProp("persist.land.island_glass_debug", "0").trim());
         islandOn = readOn(); // 远程偏好就绪后重新读取
         Conf.subscribe(this::onConfChanged); // 配置实时生效
@@ -93,10 +102,32 @@ public class ModuleEntry extends XposedModule {
     }
 
     @Override
+    public void onSystemServerStarting(SystemServerStartingParam param) {
+        systemServer = true;
+        Log.e(TAG, "onSystemServerStarting process=" + processName);
+        Conf.init(this, processName); // 幂等：若 onModuleLoaded 时远程偏好尚未就绪则补连
+        IslandWhitelist.init();
+        try {
+            IslandWhitelist.installSystemServer(this, param.getClassLoader());
+        } catch (Throwable t) {
+            error("island whitelist system_server install failed", t);
+        }
+    }
+
+    @Override
     public void onPackageReady(io.github.libxposed.api.XposedModuleInterface.PackageReadyParam param) {
-        Log.e(TAG, "onPackageReady pkg=" + param.getPackageName() + " first=" + param.isFirstPackage());
+        if (systemServer) return;
+        Log.e(TAG, "onPackageReady pkg=" + param.getPackageName() + " proc=" + processName + " first=" + param.isFirstPackage());
         if (PLUGIN_PKG.equals(param.getPackageName()) && param.isFirstPackage()) {
-            onPluginLoader(param.getClassLoader()); // 插件独立进程：直接用应用 ClassLoader 安装原子岛 Hook
+            ClassLoader pluginCl = param.getClassLoader();
+            onPluginLoader(pluginCl); // 插件独立进程：直接用应用 ClassLoader 安装原子岛与白名单 Hook
+            if (PLUGIN_PKG.equals(processName)) {
+                try {
+                    IslandWhitelist.installSettings(this, pluginCl); // 应用通知管理 → 显示实时活动开关
+                } catch (Throwable t) {
+                    error("island whitelist settings install failed", t);
+                }
+            }
         }
         if (SYSUI.equals(param.getPackageName()) && SYSUI.equals(processName) && param.isFirstPackage()) {
             systemUiLoader = param.getClassLoader();
@@ -160,11 +191,12 @@ public class ModuleEntry extends XposedModule {
 
     @Override
     public void onPackageLoaded(PackageLoadedParam param) {
+        if (systemServer) return;
         Log.e(TAG, "onPackageLoaded pkg=" + param.getPackageName() + " first=" + param.isFirstPackage());
         if (!param.isFirstPackage()) return;
         String pkg = param.getPackageName();
         boolean sysui = SYSUI.equals(pkg) && SYSUI.equals(processName);
-        boolean plugin = PLUGIN_PKG.equals(pkg); // 原子岛实际运行在 com.vivo.systemuiplugin:island 独立进程
+        boolean plugin = PLUGIN_PKG.equals(pkg) && processName != null && processName.startsWith(PLUGIN_PKG); // 原子岛实际运行在 com.vivo.systemuiplugin:island 独立进程
         if (!sysui && !plugin) return;
         if (sysui) systemUiLoader = param.getDefaultClassLoader();
         try {
@@ -292,11 +324,27 @@ public class ModuleEntry extends XposedModule {
 
     private synchronized void onPluginLoader(ClassLoader cl) {
         if (!hookedLoaders.add(cl)) return;
+        try {
+            IslandWhitelist.installPlugin(this, cl); // 实况通知白名单（SystemUI 分发 & :island 大卡片）
+        } catch (Throwable t) {
+            error("island whitelist plugin install failed", t);
+        }
         if (SYSUI.equals(processName)) {
+            try {
+                IslandNotice.installSysuiPlugin(this, cl); // 普通通知上原子岛（监听通知 & 抑制原生横幅）
+            } catch (Throwable t) {
+                error("island notice sysui install failed", t);
+            }
             try {
                 new NcHeader(this, systemUiLoader).install(cl); // 通知中心时间 / 日期大号居中
             } catch (Throwable t) {
                 error("nc header install failed", t);
+            }
+        } else if (processName != null && processName.endsWith(":island")) {
+            try {
+                IslandNotice.installIsland(this, cl); // 普通通知原子岛大卡展开渲染
+            } catch (Throwable t) {
+                error("island notice island install failed", t);
             }
         }
         try {

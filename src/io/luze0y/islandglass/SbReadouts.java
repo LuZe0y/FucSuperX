@@ -24,16 +24,26 @@ final class SbReadouts {
     }
 
     void configure(float height, float scale, boolean clock, boolean speed, boolean temp) {
+        configure(height, scale, clock, speed, temp, false);
+    }
+
+    /**
+     * 配置读数几何。compact 为 true（原子岛挤压隐藏了部分次要项）时保持紧凑字号档位，
+     * 避免隐藏温度或网速后剩余时间/网速反而放大变宽、导致无法装入可用空间。
+     */
+    void configure(float height, float scale, boolean clock, boolean speed, boolean temp, boolean compact) {
         this.height = height;
         showClock = clock;
         showSpeed = speed;
         showTemp = temp;
         boolean both = speed && temp;
-        clockPaint.setTextSize(height * (hasSmallText() ? 0.5f : 0.6f) * scale);
-        smallPaint.setTextSize(height * (clock ? 0.23f : both ? 0.27f : 0.32f) * scale);
+        boolean compactSmall = compact || hasSmallText();
+        boolean compactPair = compact || both;
+        clockPaint.setTextSize(height * (compactSmall ? 0.5f : 0.6f) * scale);
+        smallPaint.setTextSize(height * (clock ? 0.23f : compactPair ? 0.27f : 0.32f) * scale);
         clockHeight = capHeight(clockPaint);
         smallHeight = capHeight(smallPaint);
-        float maxStack = height * (clock ? (hasSmallText() ? 0.74f : 0.62f) : both ? 0.7f : 0.42f);
+        float maxStack = height * (clock ? (compactSmall ? 0.74f : 0.62f) : compactPair ? 0.7f : 0.42f);
         float stack = stackHeight();
         if (stack > maxStack) {
             float fit = maxStack / stack;

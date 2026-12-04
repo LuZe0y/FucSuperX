@@ -28,6 +28,7 @@ final class Conf {
     }
 
     static void init(XposedInterface x, String process) {
+        if (prefs != null) return;
         SharedPreferences p;
         try {
             p = x.getRemotePreferences(GROUP);
@@ -87,7 +88,16 @@ final class Conf {
         }
         if (!PENDING.add(sec)) return;
         android.os.Handler h = main;
-        if (h == null) main = h = new android.os.Handler(android.os.Looper.getMainLooper());
+        if (h == null) {
+            android.os.Looper ml = android.os.Looper.getMainLooper();
+            if (ml == null) {
+                LAST.put(sec, now);
+                PENDING.remove(sec);
+                dispatch(key);
+                return;
+            }
+            main = h = new android.os.Handler(ml);
+        }
         h.postDelayed(() -> {
             LAST.put(sec, android.os.SystemClock.uptimeMillis());
             PENDING.remove(sec);

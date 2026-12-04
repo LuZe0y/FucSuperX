@@ -88,6 +88,68 @@ final class I18nMain {
         m.put("点按滑块右侧数值可恢复默认，修改即时生效。",
                 "Tap the value pill on a slider to reset. Changes apply immediately.");
 
+        // 原子岛实况通知白名单
+        m.put("实况通知白名单", "Live Updates Whitelist");
+        m.put("开放实况通知白名单", "Enable Live Updates Whitelist");
+        m.put("放行 Android 16 实况通知上岛，需在 LSPosed 勾选「系统框架」并重启",
+                "Allow Android 16 Live Updates on Island; enable System Framework in LSPosed and reboot");
+        m.put("放行范围", "Scope");
+        m.put("全部应用", "All Apps");
+        m.put("指定应用", "Selected Apps");
+        m.put("应用列表", "App List");
+        m.put("查看已适配应用并前往授权", "View supported apps & grant access");
+        m.put("已选 %d 个应用", "%d apps selected");
+        m.put("需在对应应用的「应用通知管理」开启「显示实时活动」才会真正上岛；仅支持适配了 Android 16 实况通知的应用。",
+                "Enable \"Show live activities\" in each app's notification settings to show on Island. Only apps supporting Android 16 Live Updates work.");
+        m.put("已添加系统框架作用域，重启手机后生效", "System Framework scope added; reboot to apply");
+        m.put("请在 LSPosed 中勾选系统框架（%s）后重启手机", "Enable System Framework (%s) in LSPosed and reboot");
+        m.put("搜索应用名或包名", "Search by app name or package");
+        m.put("清除搜索", "Clear search");
+        m.put("正在扫描已安装应用…", "Scanning installed apps…");
+        m.put("未找到匹配的应用", "No matching apps found");
+        m.put("已适配实况通知（%d）", "Live Updates Supported (%d)");
+        m.put("未检测到声明实况通知权限的应用", "No apps declaring Live Updates permission found");
+        m.put("其他应用（%d）", "Other Apps (%d)");
+        m.put("展开其他应用", "Show Other Apps");
+        m.put("收起其他应用", "Hide Other Apps");
+        m.put("展开", "Expand");
+        m.put("收起", "Collapse");
+        m.put("已选 %d 个 · 点击折叠", "%d selected · Tap to collapse");
+        m.put("已选 %d 个 · 点击展开", "%d selected · Tap to expand");
+        m.put("点击折叠列表", "Tap to collapse list");
+        m.put("未声明实况通知权限，点击展开", "Without Live Updates permission; tap to expand");
+        m.put("通知设置", "Settings");
+        m.put("无法打开应用通知设置", "Unable to open app notification settings");
+        m.put("当前为「全部应用」模式，点按应用或「通知设置」即可前往系统开启「显示实时活动」。",
+                "All Apps mode active. Tap an app or \"Settings\" to enable \"Show live activities\".");
+        m.put("开启开关后即时生效；需在对应应用的「通知设置」中开启「显示实时活动」才会真正上岛。",
+                "Changes apply immediately. Enable \"Show live activities\" in each app's Settings to show on Island.");
+
+        // 原子岛普通通知上岛
+        m.put("普通通知上岛", "Notifications on Island");
+        m.put("将普通消息通知以胶囊送上原子岛", "Show regular notifications as Island pills");
+        m.put("生效应用", "Active Apps");
+        m.put("选择应用", "Select Apps");
+        m.put("未选择应用", "No apps selected");
+        m.put("自动收回", "Auto Collapse");
+        m.put("超时后自动收起胶囊，关闭则常驻直到通知清除",
+                "Collapse pill after timeout; stays until dismissed when off");
+        m.put("停留时长", "Display Duration");
+        m.put("点击展开大卡", "Expand Card on Tap");
+        m.put("点击胶囊展开通知详情，关闭则直接打开应用",
+                "Tap pill to expand details; opens app directly when off");
+        m.put("替代悬浮通知", "Replace Floating Notifications");
+        m.put("上岛时隐藏系统悬浮通知，避免重复弹窗",
+                "Hide system floating notifications to avoid duplicate popups");
+        m.put("锁屏显示", "Show on Lock Screen");
+        m.put("允许普通通知在锁屏状态上岛", "Allow regular notifications on Island when locked");
+        m.put("自动排除常驻与实况通知，不抢占导航、通话或外卖等实况活动；实时生效无需重启。",
+                "Automatically excludes ongoing and live notifications without interrupting navigation, calls, or deliveries. Takes effect immediately.");
+        m.put("应用列表（%d）", "Apps (%d)");
+        m.put("未找到可用的应用", "No available apps found");
+        m.put("勾选后即时生效；仅在「指定应用」模式下生效，自动排除常驻与实况通知。",
+                "Changes apply immediately. Used in Selected Apps mode only; ongoing and live notifications are automatically excluded.");
+
         // 系统液态玻璃
         m.put("调节系统液态玻璃", "Enable System Glass");
         m.put("按倍数调节系统玻璃与背景模糊，不含原子岛", "Scale glass and backdrop blur (excludes Island)");
