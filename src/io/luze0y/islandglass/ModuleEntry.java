@@ -1,11 +1,15 @@
 package io.luze0y.islandglass;
 
+import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.util.Log;
+import android.view.TouchDelegate;
 import android.view.View;
+import android.view.ViewGroup;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -53,6 +57,8 @@ public class ModuleEntry extends XposedModule {
     private static final String PROP_ON = "persist.land.island_glass_on";
     /** 原子岛总开关。关闭时所有原子岛 Hook 直接走原版（GlassPaint 同样读取）。 */
     static volatile boolean islandOn = readOn();
+    /** 右侧时间开启时原子岛胶囊向摄像头左侧伸展（独立于原子岛液态玻璃总开关）。 */
+    private volatile boolean leftShiftPref = readLeftShiftPref();
     private static volatile boolean DEBUG = "1".equals(sysProp("persist.land.island_glass_debug", "0").trim()); // onModuleLoaded 后按远程偏好刷新
 
     private String processName = "";
@@ -91,6 +97,7 @@ public class ModuleEntry extends XposedModule {
         IslandNotice.init();
         DEBUG = "1".equals(sysProp("persist.land.island_glass_debug", "0").trim());
         islandOn = readOn(); // 远程偏好就绪后重新读取
+        leftShiftPref = readLeftShiftPref();
         Conf.subscribe(this::onConfChanged); // 配置实时生效
         if (SystemGlass.wants(processName)) {
             try {
@@ -346,6 +353,11 @@ public class ModuleEntry extends XposedModule {
             } catch (Throwable t) {
                 error("island notice island install failed", t);
             }
+            try {
+                installLeftShiftHooks(cl); // 右侧时间开启时原子岛胶囊向摄像头左侧伸展
+            } catch (Throwable t) {
+                error("island left-shift install failed", t);
+            }
         }
         try {
             Class<?> cac = Class.forName(ANIMATOR, false, cl);
@@ -364,6 +376,7 @@ public class ModuleEntry extends XposedModule {
                     Object r = chain.proceed();
                     try {
                         wrapPaint(chain.getThisObject());
+                        registerLeftShiftContainer(chain.getThisObject());
                     } catch (Throwable t) {
                         warn("wrap paint failed", t);
                     }
@@ -389,8 +402,9 @@ public class ModuleEntry extends XposedModule {
 
             Method db = cac.getDeclaredMethod("drawBounds", android.graphics.Canvas.class);
             hook(db).setExceptionMode(ExceptionMode.DEFAULT).intercept(chain -> {
-                if (!islandOn) return chain.proceed();
                 Object anim = chain.getThisObject();
+                syncLeftShiftDuringAppAnim(anim);
+                if (!islandOn) return chain.proceed();
                 updateDot(anim); // 先于原版绘制判定，让本帧 GlassPaint 就画对颜色
                 reportIslandCenter(anim); // 状态栏胶囊的玻璃竖直中心对齐原子岛
                 updateStroke(anim);
@@ -832,6 +846,15 @@ public class ModuleEntry extends XposedModule {
             }
             return;
         }
+        if (key != null && key.startsWith("sb_capsule")) {
+            boolean want = readLeftShiftPref();
+            if (want != leftShiftPref) {
+                leftShiftPref = want;
+                info("island left-shift -> " + want);
+                refreshLeftShiftContainers();
+            }
+            return;
+        }
         if (key == null || !key.startsWith("island_glass")) return;
         View[] views;
         synchronized (applied) {
@@ -1063,6 +1086,594 @@ public class ModuleEntry extends XposedModule {
 
     private static boolean readOn() {
         return !"0".equals(sysProp(PROP_ON, "1").trim());
+    }
+
+    private static boolean readLeftShiftPref() {
+        return !"0".equals(sysProp("persist.land.sb_capsule", "1").trim())
+                && "1".equals(sysProp("persist.land.sb_capsule_clock_hide", "0").trim());
+    }
+
+    // ===== 右侧时间开启时原子岛胶囊向摄像头左侧伸展（仅 :island 进程） =====
+    private static final String LEFT_TPL_BASE = "com.vivo.island.template.AtomMainIslandLeftTemplateBase";
+    private static final String RIGHT_TPL_BASE = "com.vivo.island.template.AtomMainIslandRightTemplateBase";
+    private static final String NOTIFY_HELPER = "com.vivo.island.utils.IslandNotifyHelper";
+    private static final String DISPLAY_CTRL = "com.vivo.island.data.AtomIslandDisplayController";
+    private static final String STATE_CTRL = "com.vivo.island.state.DynamicCapsuleStateController";
+    private static final String AMBIENT_STATE = "com.vivo.island.state.IslandAmbientState";
+    private static final String CAPSULE_BOUNDARY = "com.vivo.island.widget.CapsuleBoundary";
+    private static final String CAPSULE_CONTENT_VIEW = "com.vivo.island.view.CapsuleContentView";
+
+    private final Set<View> leftShiftContainers = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private final Map<Object, Boolean> animRightOnLeft = Collections.synchronizedMap(new WeakHashMap<>());
+    private final Map<View, Integer> savedRightPadR = Collections.synchronizedMap(new WeakHashMap<>());
+    private volatile boolean wasAvoidShifted;
+    private volatile int lastLeftWingW;
+
+    // 反射缓存（installLeftShiftHooks 一次性初始化）
+    private Field fLsMainBounds, fLsSubBounds, fLsAlignToLeft, fLsCenterCutout, fLsCapsuleHeight,
+            fLsCapPadding, fLsSidePadding, fLsCapLeft, fLsCapRight, fLsTouchDelegates, fLsAppToIsland;
+    private Field fCbLeft, fCbRight, fCbXOffset, fCbAnchorX;
+    private Method mCbGetLeftBounds, mCbGetRealExpansion;
+    private Method mCapGetDisplayBounds, mCapGetTargetBounds;
+    private Field fContentVisAmount;
+    private Method mContentSetVisAmount;
+    private Method mTdClear, mTdAdd, mIsDuringAppToIsland, mRequestContentUpdate;
+    private Field fTplSingleMaxHalfW, fTplCenterCutout, fTplAmbientState, fTplMainBean, fAmbientBaseState;
+    private Method mBeanGetId;
+    private Field fNotifyListener, fNotifyAnim, fNotifyCtx, fAmbientReason;
+    private Method mAnimGetFinalMain, mAnimGetMain, mListenerOnWidthChanged;
+    private Method mScGetInstance, mScGetState, mDcGetInstance, mDcGetAmbient, mDcGetMainIsland;
+    private int reasonQsDrag = 21, reasonNcDrag = 22;
+
+    private void registerLeftShiftContainer(Object anim) {
+        if (anim == null || fContainer == null) return;
+        try {
+            Object c = fContainer.get(anim);
+            if (c instanceof View) leftShiftContainers.add((View) c);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void refreshLeftShiftContainers() {
+        if (processName == null || !processName.endsWith(":island")) return;
+        View[] views;
+        synchronized (leftShiftContainers) {
+            views = leftShiftContainers.toArray(new View[0]);
+        }
+        for (View c : views) {
+            if (c == null) continue;
+            c.post(() -> {
+                try {
+                    Object anim = readField(c, "mContainerAnimator");
+                    if (anim != null) requestWingRelayout(anim);
+                    Method req = mRequestContentUpdate;
+                    if (req == null) req = mRequestContentUpdate = findMethod(c.getClass(), "requestContentUpdate");
+                    if (req != null) req.invoke(c);
+                    c.invalidate();
+                } catch (Throwable t) {
+                    warn("left-shift live refresh failed", t);
+                }
+            });
+        }
+    }
+
+    private void requestWingRelayout(Object anim) {
+        try {
+            relayoutWing(fLsCapLeft == null ? null : fLsCapLeft.get(anim));
+            relayoutWing(fLsCapRight == null ? null : fLsCapRight.get(anim));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void relayoutWing(Object v) {
+        if (!(v instanceof View)) return;
+        View view = (View) v;
+        if (view instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) view;
+            for (int i = 0, n = g.getChildCount(); i < n; i++) g.getChildAt(i).requestLayout();
+        }
+        view.requestLayout();
+    }
+
+    private void installLeftShiftHooks(ClassLoader cl) throws Throwable {
+        Class<?> cac = Class.forName(ANIMATOR, false, cl);
+        Class<?> cbCls = Class.forName(CAPSULE_BOUNDARY, false, cl);
+        Class<?> ccvCls = Class.forName(CAPSULE_CONTENT_VIEW, false, cl);
+
+        if (fContainer == null) fContainer = findField(cac, "mContainer");
+        if (fMainCapsule == null) fMainCapsule = findField(cac, "mMainCapsule");
+        fLsMainBounds = findField(cac, "mMainBounds");
+        fLsSubBounds = findField(cac, "mSubBounds");
+        fLsAlignToLeft = findField(cac, "mAlignToLeft");
+        fLsCenterCutout = findField(cac, "mCenterCutout");
+        fLsCapsuleHeight = findField(cac, "mCapsuleHeight");
+        fLsCapPadding = findField(cac, "mCapPadding");
+        fLsSidePadding = findField(cac, "mSidePadding");
+        fLsCapLeft = findField(cac, "mCapContentLeft");
+        fLsCapRight = findField(cac, "mCapContentRight");
+        fLsTouchDelegates = findField(cac, "mTouchDelegates");
+        fLsAppToIsland = findField(cac, "mAppToIslandCapsuleAnimator");
+
+        fCbLeft = findField(cbCls, "left");
+        fCbRight = findField(cbCls, "right");
+        fCbXOffset = findField(cbCls, "xOffset");
+        fCbAnchorX = findField(cbCls, "anchorX");
+        mCbGetLeftBounds = findMethod(cbCls, "getLeftBounds");
+        mCbGetRealExpansion = findMethod(cbCls, "getRealExpansion");
+
+        fContentVisAmount = findField(ccvCls, "mVisibleAmount");
+        mContentSetVisAmount = findMethod(ccvCls, "setVisibleAmount", float.class);
+
+        if (fContainer == null || fMainCapsule == null || fLsMainBounds == null || fLsAlignToLeft == null
+                || fLsCenterCutout == null || fLsCapsuleHeight == null || fLsCapPadding == null
+                || fLsSidePadding == null || fLsCapLeft == null || fLsCapRight == null
+                || fCbLeft == null || fCbRight == null || fCbXOffset == null || fCbAnchorX == null
+                || mCbGetLeftBounds == null || mCbGetRealExpansion == null
+                || fContentVisAmount == null || mContentSetVisAmount == null) {
+            warn("left-shift fields missing, disabled", null);
+            return;
+        }
+
+        // 1. calculateBounds(CapsuleBoundary, CapsuleBoundary, int)
+        Method calcBounds = findMethod(cac, "calculateBounds", cbCls, cbCls, int.class);
+        if (calcBounds != null) {
+            hook(calcBounds).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    Object anim = chain.getThisObject();
+                    Object main = chain.getArg(0);
+                    Object sub = chain.getArg(1);
+                    Object st = chain.getArg(2);
+                    if (main != null && sub != null && st instanceof Integer) {
+                        applyLeftShiftBounds(anim, main, sub, (Integer) st);
+                    }
+                } catch (Throwable t) {
+                    warn("left-shift calculateBounds failed", t);
+                }
+                return r;
+            });
+        }
+
+        // 2. updateMainCapContentAppearance()
+        Method updateApp = findMethod(cac, "updateMainCapContentAppearance");
+        if (updateApp != null) {
+            hook(updateApp).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    syncLeftShiftRightWing(chain.getThisObject());
+                } catch (Throwable t) {
+                    warn("left-shift updateAppearance failed", t);
+                }
+                return r;
+            });
+        }
+
+        // 3. updateRightContentTouchRect()
+        Method updateTouch = findMethod(cac, "updateRightContentTouchRect");
+        if (updateTouch != null) {
+            hook(updateTouch).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                Object r = chain.proceed();
+                try {
+                    updateLeftShiftTouchRect(chain.getThisObject());
+                } catch (Throwable t) {
+                    warn("left-shift updateTouchRect failed", t);
+                }
+                return r;
+            });
+        }
+
+        // 4. AtomMainIslandLeftTemplateBase / RightTemplateBase onMeasure(int, int)
+        try {
+            Class<?> leftTpl = Class.forName(LEFT_TPL_BASE, false, cl);
+            Class<?> rightTpl = Class.forName(RIGHT_TPL_BASE, false, cl);
+            fTplSingleMaxHalfW = findField(leftTpl, "mSingleIslandMaxHalfWidth");
+            fTplCenterCutout = findField(leftTpl, "mCenterCutout");
+            fTplAmbientState = findField(leftTpl, "mIslandAmbientState");
+            fTplMainBean = findField(leftTpl, "mAtomIslandMainBean");
+            Class<?> ambientCls = Class.forName(AMBIENT_STATE, false, cl);
+            fAmbientBaseState = findField(ambientCls, "islandBaseState");
+            fAmbientReason = findField(ambientCls, "reason");
+            Field fQsDrag = findField(ambientCls, "REASON_QS_CENTER_STATE_DRAG");
+            Field fNcDrag = findField(ambientCls, "REASON_NOTIFICATION_CENTER_STATE_DRAG");
+            if (fQsDrag != null) reasonQsDrag = fQsDrag.getInt(null);
+            if (fNcDrag != null) reasonNcDrag = fNcDrag.getInt(null);
+
+            Method mLeftMeasure = leftTpl.getDeclaredMethod("onMeasure", int.class, int.class);
+            hook(mLeftMeasure).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (!(chain.getThisObject() instanceof View) || !(chain.getArg(0) instanceof Integer)) {
+                    return chain.proceed();
+                }
+                View v = (View) chain.getThisObject();
+                int orig = (Integer) chain.getArg(0);
+                int adj = leftShiftPref ? tightenWingMeasureSpec(v, orig, true) : orig;
+                Object r = adj != orig ? chain.proceed(new Object[]{adj, chain.getArg(1)}) : chain.proceed();
+                if (leftShiftPref && isWingLeftShiftEligible(v)) {
+                    int mw = v.getMeasuredWidth();
+                    if (mw > 0) lastLeftWingW = mw;
+                }
+                return r;
+            });
+            Method mRightMeasure = rightTpl.getDeclaredMethod("onMeasure", int.class, int.class);
+            hook(mRightMeasure).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                if (!(chain.getThisObject() instanceof View) || !(chain.getArg(0) instanceof Integer)) {
+                    return chain.proceed();
+                }
+                View v = (View) chain.getThisObject();
+                boolean eligible = leftShiftPref && isWingLeftShiftEligible(v);
+                syncRightWingPadding(v, eligible);
+                if (!eligible) return chain.proceed();
+                int orig = (Integer) chain.getArg(0);
+                int adj = tightenWingMeasureSpec(v, orig, false);
+                return adj != orig ? chain.proceed(new Object[]{adj, chain.getArg(1)}) : chain.proceed();
+            });
+        } catch (Throwable t) {
+            warn("left-shift template measure hooks failed", t);
+        }
+
+        // 5. IslandNotifyHelper.doStatusBarAvoidanceForIsland()
+        try {
+            Class<?> helperCls = Class.forName(NOTIFY_HELPER, false, cl);
+            fNotifyListener = findField(helperCls, "mIslandServiceListener");
+            fNotifyAnim = findField(helperCls, "mAbsContainerAnimator");
+            fNotifyCtx = findField(helperCls, "mContext");
+            Class<?> scCls = Class.forName(STATE_CTRL, false, cl);
+            Class<?> dcCls = Class.forName(DISPLAY_CTRL, false, cl);
+            mScGetInstance = findMethod(scCls, "getInstance");
+            mScGetState = findMethod(scCls, "getState");
+            mDcGetInstance = findMethod(dcCls, "getInstance");
+            mDcGetAmbient = findMethod(dcCls, "getIslandAmbientState");
+            mDcGetMainIsland = findMethod(dcCls, "getMainIsland");
+            if (fAmbientReason == null) {
+                Class<?> ambientCls = Class.forName(AMBIENT_STATE, false, cl);
+                fAmbientReason = findField(ambientCls, "reason");
+            }
+            Method avoid = findMethod(helperCls, "doStatusBarAvoidanceForIsland");
+            if (avoid != null) {
+                hook(avoid).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    if (!leftShiftPref && !wasAvoidShifted) return chain.proceed();
+                    try {
+                        if (handleLeftShiftAvoidance(chain.getThisObject())) return null;
+                    } catch (Throwable t) {
+                        warn("left-shift avoidance failed, fallback", t);
+                    }
+                    return chain.proceed();
+                });
+            }
+        } catch (Throwable t) {
+            warn("left-shift avoidance hook failed", t);
+        }
+        info("island left-shift hooks installed (pref=" + leftShiftPref + ")");
+    }
+
+    private boolean shouldLeftShift(Object anim) throws IllegalAccessException {
+        if (!leftShiftPref) return false;
+        Object cObj = fContainer.get(anim);
+        if (!(cObj instanceof View)) return false;
+        View c = (View) cObj;
+        leftShiftContainers.add(c);
+        if (c.getWidth() <= 0) return false;
+        if (c.getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT) return false;
+        if (c.getLayoutDirection() != View.LAYOUT_DIRECTION_LTR) return false;
+        return !fLsAlignToLeft.getBoolean(anim);
+    }
+
+    private void applyLeftShiftBounds(Object anim, Object main, Object sub, int state) throws IllegalAccessException {
+        Object cObj = fContainer.get(anim);
+        if (cObj instanceof View) leftShiftContainers.add((View) cObj);
+        if (!shouldLeftShift(anim)) {
+            animRightOnLeft.put(anim, Boolean.FALSE);
+            return;
+        }
+        if (state == 0 || state == 1) {
+            animRightOnLeft.put(anim, Boolean.FALSE);
+            return;
+        }
+        if (state == 4) {
+            // 展开大卡保持居中；保留之前的 rightOnLeft 标记让收起态右翼在淡出期间不跳回右侧
+            return;
+        }
+        if (state != 2 && state != 3) return;
+        View c = (View) cObj;
+        int containerW = c.getWidth();
+        float anchorX = containerW / 2f;
+        float capH = fLsCapsuleHeight.getInt(anim);
+        float halfCutout = fLsCenterCutout.getInt(anim) / 2f;
+        if (halfCutout <= 0f) halfCutout = capH / 2f;
+        float camLeft = anchorX - halfCutout;
+        float rightHalf = Math.max(halfCutout, capH / 2f);
+        float density = c.getResources().getDisplayMetrics().density;
+        float minLeft = Math.max(fLsSidePadding.getInt(anim), Math.round(14f * density));
+        float maxLeftSpan = Math.max(0f, camLeft - minLeft);
+
+        View leftV = (View) fLsCapLeft.get(anim);
+        View rightV = (View) fLsCapRight.get(anim);
+        float wL = leftV == null ? 0f : leftV.getWidth();
+        float wR = rightV == null ? 0f : rightV.getWidth();
+        if (state == 2 && wL > 0f) lastLeftWingW = Math.round(wL);
+        float capPad = fLsCapPadding.getInt(anim);
+        float gap = leftShiftGap(wL, wR, capPad);
+        float need = wL + gap + wR;
+
+        if (state == 2) {
+            if (need <= maxLeftSpan) {
+                fCbLeft.setFloat(main, Math.max(rightHalf, halfCutout + need));
+                fCbRight.setFloat(main, rightHalf);
+                fCbXOffset.setFloat(main, 0f);
+                fCbXOffset.setFloat(sub, 0f);
+                animRightOnLeft.put(anim, Boolean.TRUE);
+            } else {
+                // 超宽胶囊兜底（如充电）：不强塞左侧也不遮挖孔，打破对称膨胀
+                fCbLeft.setFloat(main, Math.max(rightHalf, Math.min(anchorX - minLeft, halfCutout + wL)));
+                fCbRight.setFloat(main, Math.max(rightHalf, halfCutout + wR));
+                fCbXOffset.setFloat(main, 0f);
+                fCbXOffset.setFloat(sub, 0f);
+                animRightOnLeft.put(anim, Boolean.FALSE);
+            }
+            return;
+        }
+
+        // state == 3（双岛态）
+        float subL = fCbLeft.getFloat(sub);
+        float subR = fCbRight.getFloat(sub);
+        float subW = subL + subR;
+        if (subW + capPad + need <= maxLeftSpan) {
+            float mLeft = Math.max(rightHalf, halfCutout + need);
+            fCbLeft.setFloat(main, mLeft);
+            fCbRight.setFloat(main, rightHalf);
+            fCbXOffset.setFloat(main, 0f);
+            fCbXOffset.setFloat(sub, -mLeft - capPad - subR);
+            animRightOnLeft.put(anim, Boolean.TRUE);
+        } else {
+            float maxMainLeft = Math.max(rightHalf, anchorX - minLeft - capPad - subW);
+            float mLeft = Math.max(rightHalf, Math.min(maxMainLeft, halfCutout + wL));
+            fCbLeft.setFloat(main, mLeft);
+            fCbRight.setFloat(main, Math.max(rightHalf, halfCutout + wR));
+            fCbXOffset.setFloat(main, 0f);
+            fCbXOffset.setFloat(sub, -mLeft - capPad - subR);
+            animRightOnLeft.put(anim, Boolean.FALSE);
+        }
+    }
+
+    private void syncLeftShiftRightWing(Object anim) throws Throwable {
+        if (!Boolean.TRUE.equals(animRightOnLeft.get(anim))) return;
+        View c = (View) fContainer.get(anim);
+        View leftV = (View) fLsCapLeft.get(anim);
+        View rightV = (View) fLsCapRight.get(anim);
+        Object mainCap = fMainCapsule.get(anim);
+        if (c == null || leftV == null || rightV == null || mainCap == null || c.getWidth() <= 0) return;
+        if (c.getLayoutDirection() != View.LAYOUT_DIRECTION_LTR) return;
+
+        if (mCapGetDisplayBounds == null) mCapGetDisplayBounds = findMethod(mainCap.getClass(), "getDisplayBounds");
+        if (mCapGetDisplayBounds == null) return;
+        Object disp = mCapGetDisplayBounds.invoke(mainCap);
+        if (disp == null) return;
+
+        float anchorX = fCbAnchorX.getFloat(disp);
+        if (anchorX <= 0f) anchorX = c.getWidth() / 2f;
+        float halfCutout = fLsCenterCutout.getInt(anim) / 2f;
+        float camLeft = anchorX + fCbXOffset.getFloat(disp) - halfCutout;
+        float leftB = (Float) mCbGetLeftBounds.invoke(disp);
+        float wL = leftV.getWidth();
+        float wR = rightV.getWidth();
+        float gap = leftShiftGap(wL, wR, fLsCapPadding.getInt(anim));
+        // 严防动画缩入时右翼越过 camLeft 踩到摄像头挖孔
+        float rEdge = Math.min(camLeft, leftB + wL + gap + wR);
+        rightV.setTranslationX(rEdge - c.getWidth());
+        float leftVis = fContentVisAmount.getFloat(leftV);
+        mContentSetVisAmount.invoke(rightV, leftVis);
+    }
+
+    private void syncLeftShiftDuringAppAnim(Object anim) {
+        if (!Boolean.TRUE.equals(animRightOnLeft.get(anim))) return;
+        if (fLsAppToIsland == null) return;
+        try {
+            Object appAnim = fLsAppToIsland.get(anim);
+            if (appAnim == null) return;
+            if (mIsDuringAppToIsland == null) {
+                mIsDuringAppToIsland = findMethod(appAnim.getClass(), "isDuringAppToIslandAnim");
+            }
+            if (mIsDuringAppToIsland != null && Boolean.TRUE.equals(mIsDuringAppToIsland.invoke(appAnim))) {
+                syncLeftShiftRightWing(anim);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void updateLeftShiftTouchRect(Object anim) throws Throwable {
+        if (!Boolean.TRUE.equals(animRightOnLeft.get(anim))) return;
+        if (mScGetInstance != null && mScGetState != null) {
+            Object sc = mScGetInstance.invoke(null);
+            if (sc != null && Integer.valueOf(4).equals(mScGetState.invoke(sc))) return;
+        }
+        if (fLsTouchDelegates == null) return;
+        Object td = fLsTouchDelegates.get(anim);
+        Object mainBounds = fLsMainBounds.get(anim);
+        View c = (View) fContainer.get(anim);
+        View leftV = (View) fLsCapLeft.get(anim);
+        View rightV = (View) fLsCapRight.get(anim);
+        if (td == null || mainBounds == null || c == null || leftV == null || rightV == null) return;
+
+        if (mTdClear == null) mTdClear = findMethod(td.getClass(), "clear");
+        if (mTdAdd == null) mTdAdd = findMethod(td.getClass(), "add", TouchDelegate.class);
+        if (mTdClear == null || mTdAdd == null) return;
+
+        float anchorX = fCbAnchorX.getFloat(mainBounds);
+        if (anchorX <= 0f) {
+            Object mainCap = fMainCapsule.get(anim);
+            if (mainCap != null) {
+                if (mCapGetTargetBounds == null) mCapGetTargetBounds = findMethod(mainCap.getClass(), "getTargetBounds");
+                Object tb = mCapGetTargetBounds == null ? null : mCapGetTargetBounds.invoke(mainCap);
+                if (tb != null) anchorX = fCbAnchorX.getFloat(tb);
+            }
+        }
+        if (anchorX <= 0f) anchorX = c.getWidth() / 2f;
+        float xOff = fCbXOffset.getFloat(mainBounds);
+        int leftB = Math.round(anchorX + xOff - fCbLeft.getFloat(mainBounds));
+        int rightB = Math.round(anchorX + xOff + fCbRight.getFloat(mainBounds));
+        int split = Math.max(leftB, Math.min(rightB, leftB + leftV.getWidth()));
+
+        mTdClear.invoke(td);
+        Rect rectLeft = new Rect(leftB, 0, split, leftV.getHeight());
+        Rect rectRight = new Rect(split, 0, rightB, rightV.getHeight());
+        mTdAdd.invoke(td, new TouchDelegate(rectRight, rightV));
+        mTdAdd.invoke(td, new TouchDelegate(rectLeft, leftV));
+        c.setTouchDelegate((TouchDelegate) td);
+    }
+
+    private static float leftShiftGap(float wL, float wR, float capPad) {
+        return (wL > 0f && wR > 0f) ? Math.round(capPad * 0.55f) : 0f;
+    }
+
+    private boolean isWingLeftShiftEligible(View v) {
+        try {
+            if (fTplAmbientState == null || fAmbientBaseState == null || fTplCenterCutout == null) return false;
+            if (v.getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT) return false;
+            if (v.getLayoutDirection() != View.LAYOUT_DIRECTION_LTR) return false;
+            Object amb = fTplAmbientState.get(v);
+            if (amb == null || fAmbientBaseState.getInt(amb) != 2) return false;
+            if (fTplMainBean != null) {
+                Object bean = fTplMainBean.get(v);
+                if (bean != null) {
+                    if (mBeanGetId == null) mBeanGetId = findMethod(bean.getClass(), "getId");
+                    Object id = mBeanGetId == null ? null : mBeanGetId.invoke(bean);
+                    if ("battery_charging".equals(id) || "battery_low".equals(id)) return false;
+                }
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** 右翼左置时不再紧贴右侧胶囊圆角，收紧多余的尾部留白（mTextPadding）以释放文案空间；关闭时立即还原。 */
+    private void syncRightWingPadding(View v, boolean compact) {
+        if (compact) {
+            int compactR = Math.round(2f * v.getResources().getDisplayMetrics().density);
+            int curR = v.getPaddingRight();
+            if (curR > compactR) {
+                savedRightPadR.put(v, curR);
+                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), compactR, v.getPaddingBottom());
+            }
+        } else if (!savedRightPadR.isEmpty()) {
+            Integer origR = savedRightPadR.remove(v);
+            if (origR != null && v.getPaddingRight() != origR) {
+                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), origR, v.getPaddingBottom());
+            }
+        }
+    }
+
+    private int tightenWingMeasureSpec(View v, int wSpec, boolean isLeftWing) {
+        try {
+            if (!isWingLeftShiftEligible(v)) return wSpec;
+            int screenW = v.getResources().getDisplayMetrics().widthPixels;
+            int cutout = fTplCenterCutout.getInt(v);
+            float density = v.getResources().getDisplayMetrics().density;
+            float camLeft = screenW / 2f - cutout / 2f;
+            float minLeft = Math.round(16f * density);
+            float maxLeftSpan = Math.max(0f, camLeft - minLeft);
+            int limit;
+            if (isLeftWing) {
+                // 左翼上限 0.49（~257px，完整容纳多通知双图标+数量徽标 ~237px）
+                limit = (int) (maxLeftSpan * 0.49f);
+            } else {
+                // 右翼按左翼实测宽度动态放宽（保底 0.48，最高 0.56），充分利用左侧余量且严格不超 maxLeftSpan
+                int baseRight = (int) (maxLeftSpan * 0.48f);
+                int gapReserve = Math.round(4.5f * density);
+                int leftW = lastLeftWingW;
+                if (leftW > 0) {
+                    int avail = (int) (maxLeftSpan - leftW - gapReserve);
+                    limit = Math.max(baseRight, Math.min((int) (maxLeftSpan * 0.56f), avail));
+                } else {
+                    limit = baseRight;
+                }
+            }
+            int maxHalf = fTplSingleMaxHalfW == null ? 0 : fTplSingleMaxHalfW.getInt(v);
+            int cap = maxHalf > 0 ? Math.min(maxHalf, limit) : limit;
+            if (cap <= 0) return wSpec;
+            int mode = View.MeasureSpec.getMode(wSpec);
+            int size = View.MeasureSpec.getSize(wSpec);
+            if (mode == View.MeasureSpec.UNSPECIFIED) {
+                return View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST);
+            }
+            if (size > cap) {
+                return View.MeasureSpec.makeMeasureSpec(cap, mode);
+            }
+        } catch (Throwable ignored) {
+        }
+        return wSpec;
+    }
+
+    private boolean handleLeftShiftAvoidance(Object helper) throws Throwable {
+        if (fNotifyListener == null || fNotifyAnim == null || fNotifyCtx == null
+                || mScGetInstance == null || mScGetState == null
+                || mDcGetInstance == null || mDcGetAmbient == null || mDcGetMainIsland == null
+                || fAmbientReason == null) {
+            return false;
+        }
+        Object listener = fNotifyListener.get(helper);
+        Object anim = fNotifyAnim.get(helper);
+        Object ctxObj = fNotifyCtx.get(helper);
+        if (listener == null || anim == null || !(ctxObj instanceof Context)) return false;
+        Context ctx = (Context) ctxObj;
+        boolean portrait = ctx.getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        boolean ltr = ctx.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_LTR;
+        if ((!portrait || !ltr) && !wasAvoidShifted) return false;
+
+        Object sc = mScGetInstance.invoke(null);
+        Object dc = mDcGetInstance.invoke(null);
+        if (sc == null || dc == null) return false;
+        int state = (Integer) mScGetState.invoke(sc);
+        Object ambient = mDcGetAmbient.invoke(dc);
+        int reason = ambient == null ? 0 : fAmbientReason.getInt(ambient);
+        if (reason == reasonQsDrag || reason == reasonNcDrag) return true;
+        if (state == 4) return portrait; // 竖屏展开大卡保持与原版一致（不上报），横屏交原版
+
+        if (mAnimGetFinalMain == null) mAnimGetFinalMain = findMethod(anim.getClass(), "getFinalMainBounds");
+        if (mAnimGetMain == null) mAnimGetMain = findMethod(anim.getClass(), "getMainBounds");
+        if (mListenerOnWidthChanged == null) {
+            mListenerOnWidthChanged = findMethod(listener.getClass(), "onIslandWidthChangedListener",
+                    float.class, float.class, String.class);
+        }
+        if (mAnimGetFinalMain == null || mListenerOnWidthChanged == null) return false;
+
+        Object finalMain = mAnimGetFinalMain.invoke(anim);
+        if (finalMain == null) return false;
+        Object targetMain = mAnimGetMain == null ? null : mAnimGetMain.invoke(anim);
+        float screenW = ctx.getResources().getDisplayMetrics().widthPixels;
+        float anchorX = targetMain != null ? fCbAnchorX.getFloat(targetMain) : 0f;
+        if (anchorX <= 0f) anchorX = fCbAnchorX.getFloat(finalMain);
+        if (anchorX <= 0f) anchorX = screenW / 2f;
+
+        float expM = (Float) mCbGetRealExpansion.invoke(finalMain);
+        float xOffM = fCbXOffset.getFloat(finalMain);
+        float leftB = anchorX + xOffM - fCbLeft.getFloat(finalMain) * expM;
+        float rightB = anchorX + xOffM + fCbRight.getFloat(finalMain) * expM;
+        if (state == 3 && fLsSubBounds != null) {
+            Object subB = fLsSubBounds.get(anim);
+            if (subB != null) {
+                float expS = (Float) mCbGetRealExpansion.invoke(subB);
+                float xOffS = fCbXOffset.getFloat(subB);
+                float subL = anchorX + xOffS - fCbLeft.getFloat(subB) * expS;
+                float subR = anchorX + xOffS + fCbRight.getFloat(subB) * expS;
+                leftB = Math.min(leftB, subL);
+                rightB = Math.max(rightB, subR);
+            }
+        }
+        float width = state == 0 ? 0f : Math.max(0f, rightB - leftB);
+        float tx = state == 0 ? 0f : ((leftB + rightB) / 2f) - (screenW / 2f);
+        if (!leftShiftPref || !portrait || !ltr) tx = 0f;
+        wasAvoidShifted = Math.abs(tx) > 0.5f;
+
+        Object mainBean = mDcGetMainIsland.invoke(dc);
+        String id = "";
+        if (mainBean != null) {
+            if (mBeanGetId == null) mBeanGetId = findMethod(mainBean.getClass(), "getId");
+            Object idObj = mBeanGetId == null ? null : mBeanGetId.invoke(mainBean);
+            if (idObj != null) id = idObj.toString();
+        }
+        mListenerOnWidthChanged.invoke(listener, width, tx, id);
+        if (DEBUG) diag("avoidance state=" + state + " w=" + width + " tx=" + tx + " [" + leftB + "," + rightB + "]");
+        return true;
     }
 
     private static String sysProp(String key, String def) {

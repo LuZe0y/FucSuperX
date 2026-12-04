@@ -14,9 +14,15 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Bundle;
@@ -38,6 +44,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.lang.reflect.Field;
@@ -48,6 +55,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -56,6 +65,7 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
@@ -90,10 +100,14 @@ final class IslandNotice {
     static final String MODE_ALL = "all";
 
     static final String ID_PREFIX = "fsx_noti_";
+    /** 所有普通通知合并为单一固定胶囊 ID，杜绝触发系统主+副双胶囊。 */
+    static final String GROUP_ISLAND_ID = ID_PREFIX + "group";
 
     private static final int DURATION_DEFAULT = 5;
     private static final int DURATION_MIN = 3;
     private static final int DURATION_MAX = 15;
+    private static final int MAX_ACTIVE_QUEUE = 32;
+    private static final int MAX_BIG_CARD_ITEMS = 4;
 
     /** Android 16 Notification.FLAG_PROMOTED_ONGOING (1 << 18 = 0x40000). */
     private static final int FLAG_PROMOTED_ONGOING = 0x00040000;
@@ -102,17 +116,21 @@ final class IslandNotice {
     private static final int ATOM_ISLAND_COMBINATION = 2;
     private static final int PRIORITY_NORMAL_NOTI = 4; // 低于通话(1/2)与导航/实况/SuperX(3)
     private static final int LEFT_TEMPLATE_ICON_TEXT = 1; // 左翼：图标 + 单行文字（双岛自动收起文字保留图标）
-    private static final int LEFT_TEMPLATE_ICON = 101;    // 左翼：仅图标（短单段文案兜底）
+    private static final int LEFT_TEMPLATE_ICON = 101;    // 左翼：仅图标（短单段文案 / 3+ 合并多图标+数量标记）
     private static final int RIGHT_TEMPLATE_TEXT = 102;   // 右翼：单行文字
     private static final int OP_POST = 0;
     private static final int OP_DELETE = 2;
 
     private static final int ICON_MAX_PX = 96;
-    private static final int LEFT_VISUAL_MAX = 14;  // 约 7 个汉字或 14 个英文（配合 20dp 图标贴合 133dp 左翼上限）
-    private static final int RIGHT_VISUAL_MAX = 18; // 约 9 个汉字或 18 个英文（贴合 133dp 右翼上限，与左翼均衡）
+    private static final int LEFT_VISUAL_MAX = 14;      // 单通知左翼：约 7 汉字或 14 英文
+    private static final int LEFT_DUAL_VISUAL_MAX = 8;  // 2 条合并左翼（双图标旁）：约 4 汉字或 8 英文
+    private static final int RIGHT_VISUAL_MAX = 18;     // 右翼：约 9 汉字或 18 英文
     private static final int PAYLOAD_TITLE_MAX_LEN = 160;
     private static final int PAYLOAD_BODY_MAX_LEN = 600;
     private static final int PAYLOAD_APP_MAX_LEN = 64;
+    private static final int ITEM_TITLE_MAX_LEN = 80;
+    private static final int ITEM_BODY_MAX_LEN = 160;
+    private static final int ITEM_APP_MAX_LEN = 40;
 
     // 插件侧精确类名（已核验 SystemUIPlugin 17.0.8.42）
     private static final String CLS_NOTI_LISTENER = "com.vivo.systemuiplugin.systemui.statusbar.notification.PluginNotificationListenerImpl";
@@ -130,6 +148,7 @@ final class IslandNotice {
     private static final String CLS_NEW_SUPERX_LOADER = "com.vivo.island.data.NewSuperXLoader";
     private static final String CLS_ATOM_BEAN = "com.vivo.island.data.AtomIslandsBean";
     private static final String CLS_DATA_CTRL = "com.vivo.island.data.AtomIslandsDataController";
+    private static final String CLS_LEFT_TEMPLATE = "com.vivo.island.template.AtomMainIslandLeftTemplate";
     private static final String CLS_SIDE_TEMPLATE = "com.vivo.island.template.AtomSideIslandTemplate";
     private static final String CLS_CAPSULE_CONTENT_VIEW = "com.vivo.island.view.CapsuleContentView";
 
@@ -176,18 +195,92 @@ final class IslandNotice {
         final String appName;
         final String title;
         final String bodyFull;
+        final String bodySummary;
         final String capsuleLeft;
         final String capsuleRight;
         final long whenMs;
 
-        NoticeContent(String appName, String title, String bodyFull,
+        NoticeContent(String appName, String title, String bodyFull, String bodySummary,
                       String capsuleLeft, String capsuleRight, long whenMs) {
             this.appName = appName;
             this.title = title;
             this.bodyFull = bodyFull;
+            this.bodySummary = bodySummary;
             this.capsuleLeft = capsuleLeft;
             this.capsuleRight = capsuleRight;
             this.whenMs = whenMs;
+        }
+    }
+
+    private static final class ActiveNotice {
+        final String key;
+        final String pkg;
+        final int userId;
+        final NoticeContent content;
+        final Icon icon;
+        final PendingIntent clickPi;
+        final long postedAtMs;
+        final long expireAtMs;
+        final long seq;
+
+        ActiveNotice(String key, String pkg, int userId, NoticeContent content,
+                     Icon icon, PendingIntent clickPi, long postedAtMs, long expireAtMs, long seq) {
+            this.key = key;
+            this.pkg = pkg;
+            this.userId = userId;
+            this.content = content;
+            this.icon = icon;
+            this.clickPi = clickPi;
+            this.postedAtMs = postedAtMs;
+            this.expireAtMs = expireAtMs;
+            this.seq = seq;
+        }
+
+        ActiveNotice withExpireAt(long newExpireAtMs) {
+            return new ActiveNotice(key, pkg, userId, content, icon, clickPi, postedAtMs, newExpireAtMs, seq);
+        }
+    }
+
+    private static final class CardItem {
+        final String pkg;
+        final String appName;
+        final String title;
+        final String body;
+        final long whenMs;
+
+        CardItem(String pkg, String appName, String title, String body, long whenMs) {
+            this.pkg = pkg;
+            this.appName = appName;
+            this.title = title;
+            this.body = body;
+            this.whenMs = whenMs;
+        }
+    }
+
+    private static final class GroupPayload {
+        final int count;
+        final String appName;
+        final String title;
+        final String body;
+        final long whenMs;
+        final String pkg;
+        final String icon1Pkg;
+        final String icon2Pkg;
+        final int icon2Idx;
+        final List<CardItem> items;
+
+        GroupPayload(int count, String appName, String title, String body, long whenMs,
+                     String pkg, String icon1Pkg, String icon2Pkg, int icon2Idx, List<CardItem> items) {
+            this.count = count;
+            this.appName = appName;
+            this.title = title;
+            this.body = body;
+            this.whenMs = whenMs;
+            this.pkg = pkg;
+            this.icon1Pkg = icon1Pkg;
+            this.icon2Pkg = icon2Pkg;
+            this.icon2Idx = icon2Idx;
+            this.items = items;
         }
     }
 
@@ -226,6 +319,8 @@ final class IslandNotice {
         final Method mRightCreate;
         final Method mRightSetTemplate;
         final Method mRightSetContent;
+        final Method mRightSetIcon;
+        final Method mRightSetButtonClickResp;
 
         final Method mIsSuperX;
         final Method mShouldLiveConvert;
@@ -273,6 +368,8 @@ final class IslandNotice {
             mRightCreate = requireMethod(cRight, "createRightIslandBeanModel");
             mRightSetTemplate = requireMethod(cRight, "setRightTemplate", int.class);
             mRightSetContent = requireMethod(cRight, "setRightContent", CharSequence.class);
+            mRightSetIcon = findMethod(cRight, "setRightIcon", Icon.class);
+            mRightSetButtonClickResp = findMethod(cRight, "setRightButtonClickResp", PendingIntent.class);
 
             Method isSuperX = null, shouldLive = null, isLive = null;
             try {
@@ -296,7 +393,10 @@ final class IslandNotice {
         final Method mBeanGetId;
         final Method mBeanGetIslandClick;
         final Method mBeanGetClickResp;
+        final Method mBeanGetRightButtonPi;
         final Method mBeanGetLeftIcon;
+        final Method mBeanGetRightIcon;
+        final Method mBeanGetLeftTemplate;
         final Method mBeanGetBusinessFeature;
         final Method mBeanGetRightContent;
         final Method mBeanGetSourcePkg;
@@ -309,6 +409,18 @@ final class IslandNotice {
         final Method mDataCtrlGetInstance;
         final Method mDataCtrlHandleClick;
 
+        final Field fLeftImageSwitcher;
+        final Field fLeftTextSwitcher;
+        final Field fLeftGenEffectView;
+        final Field fLeftMainBean;
+        final Field fLeftLastIcon;
+        final Field fLeftAmbientState;
+        final Field fAmbientBaseState;
+        final Field fLeftDefaultIconSize;
+        final Field fLeftDefaultIconRoundSize;
+        final Field fLeftIconPadding;
+        final Field fLeftIconTextSpacing;
+
         IslandReflect(ClassLoader cl) throws Throwable {
             Class<?> cBean = Class.forName(CLS_ATOM_BEAN, false, cl);
             Class<?> cCap = Class.forName(CLS_CAPSULE_CONTENT_VIEW, false, cl);
@@ -319,7 +431,10 @@ final class IslandNotice {
             mBeanGetId = requireMethod(cBean, "getId");
             mBeanGetIslandClick = requireMethod(cBean, "getIslandClick");
             mBeanGetClickResp = requireMethod(cBean, "getClickIslandResp");
+            mBeanGetRightButtonPi = findMethod(cBean, "getRightButtonPendingIntent");
             mBeanGetLeftIcon = requireMethod(cBean, "getLeftIcon");
+            mBeanGetRightIcon = findMethod(cBean, "getRightIcon");
+            mBeanGetLeftTemplate = findMethod(cBean, "getLeftTemplate");
             mBeanGetBusinessFeature = findMethod(cBean, "getBusinessFeature");
             mBeanGetRightContent = findMethod(cBean, "getRightContent");
             mBeanGetSourcePkg = findMethod(cBean, "getSourcePackageName");
@@ -331,12 +446,44 @@ final class IslandNotice {
             mIslandUtilsStartPendingIntent = findMethod(cUtils, "startPendingIntent", Context.class, PendingIntent.class);
             mDataCtrlGetInstance = findMethod(cCtrl, "getInstance");
             mDataCtrlHandleClick = findMethod(cCtrl, "handleIslandClickEvent", int.class);
+
+            Field fImg = null, fTxt = null, fGen = null, fMain = null, fLastIcon = null;
+            Field fAmb = null, fAmbState = null, fDefSz = null, fDefRd = null, fIconPad = null, fGap = null;
+            try {
+                Class<?> cLeftTpl = Class.forName(CLS_LEFT_TEMPLATE, false, cl);
+                fImg = findField(cLeftTpl, "mImageSwitcher");
+                fTxt = findField(cLeftTpl, "mTextSwitcher");
+                fGen = findField(cLeftTpl, "mGeneratingEffectView");
+                fMain = findField(cLeftTpl, "mAtomIslandMainBean");
+                fLastIcon = findField(cLeftTpl, "mLastLeftIcon");
+                fAmb = findField(cLeftTpl, "mIslandAmbientState");
+                fDefSz = findField(cLeftTpl, "mDefaultIconSize");
+                fDefRd = findField(cLeftTpl, "mDefaultIconRoundSize");
+                fIconPad = findField(cLeftTpl, "mIconPadding");
+                fGap = findField(cLeftTpl, "mIconTextSpacing");
+                if (fAmb != null) {
+                    fAmbState = findField(fAmb.getType(), "islandBaseState");
+                }
+            } catch (Throwable ignored) {
+            }
+            fLeftImageSwitcher = fImg;
+            fLeftTextSwitcher = fTxt;
+            fLeftGenEffectView = fGen;
+            fLeftMainBean = fMain;
+            fLeftLastIcon = fLastIcon;
+            fLeftAmbientState = fAmb;
+            fAmbientBaseState = fAmbState;
+            fLeftDefaultIconSize = fDefSz;
+            fLeftDefaultIconRoundSize = fDefRd;
+            fLeftIconPadding = fIconPad;
+            fLeftIconTextSpacing = fGap;
         }
     }
 
     private static volatile Snapshot snapshot = Snapshot.DISABLED;
     private static final AtomicBoolean SUBSCRIBED = new AtomicBoolean(false);
     private static final AtomicInteger NODE_SEQ = new AtomicInteger(1);
+    private static final AtomicLong NOTICE_SEQ = new AtomicLong(1L);
 
     private static final Set<ClassLoader> HOOKED_SYSUI = Collections.newSetFromMap(new WeakHashMap<>());
     private static final Set<ClassLoader> HOOKED_ISLAND = Collections.newSetFromMap(new WeakHashMap<>());
@@ -348,8 +495,18 @@ final class IslandNotice {
     private static volatile Method mUserGetIdentifier;
     private static volatile boolean userGetIdentifierResolved;
 
-    /** sbn.getKey() -> islandId（已发上岛的普通通知映射，用于通知移除或总开关关闭时同步删岛）。 */
-    private static final ConcurrentHashMap<String, String> ACTIVE_IDS = new ConcurrentHashMap<>();
+    /** 有序活跃普通通知队列（插入/更新移至尾部，按最新优先合并为单个 fsx_noti_group 胶囊）。 */
+    private static final Object QUEUE_LOCK = new Object();
+    private static final LinkedHashMap<String, ActiveNotice> ACTIVE_QUEUE = new LinkedHashMap<>();
+    private static boolean groupPosted;
+    private static int currentNodeSeq = 1;
+    private static volatile Handler mainHandler;
+    private static final Runnable EXPIRE_RUNNABLE = IslandNotice::onExpiryTick;
+
+    /** :island 进程左翼模板弱引用映射（零内存泄漏，离开合并态立即隐藏并释放位图）。 */
+    private static final Map<View, MultiNoticeLeftView> LEFT_MULTI_VIEWS =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     private static final ConcurrentHashMap<String, String> APP_LABEL_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Icon> APP_ICON_CACHE = new ConcurrentHashMap<>();
 
@@ -362,7 +519,7 @@ final class IslandNotice {
         if (SUBSCRIBED.compareAndSet(false, true)) {
             Conf.subscribe(k -> {
                 if (k != null && k.startsWith("island_noti_")) {
-                    boolean wasOn = snapshot.on;
+                    Snapshot prev = snapshot;
                     reload();
                     Snapshot s = snapshot;
                     Log.i(TAG, "[IslandNotice] config updated: key=" + k
@@ -374,8 +531,13 @@ final class IslandNotice {
                             + " suppressHu=" + s.suppressHu
                             + " bigCard=" + s.bigCard
                             + " lock=" + s.lockscreen);
-                    if (wasOn && !s.on) {
+                    if (prev.on && !s.on) {
                         clearAllPostedIslandsAsync();
+                    } else if (s.on && (prev.autoHide != s.autoHide
+                            || prev.durationSec != s.durationSec
+                            || prev.bigCard != s.bigCard
+                            || prev.lockscreen != s.lockscreen)) {
+                        refreshActiveQueueOnConfigChangeAsync(s);
                     }
                 }
             });
@@ -669,16 +831,18 @@ final class IslandNotice {
         String key = sbn.getKey();
         if (key == null || key.isEmpty()) return;
 
+        Context ctx = currentContext();
         if (!shouldHandleNotification(sbn, rankingMap, s)) {
-            String prevId = ACTIVE_IDS.remove(key);
-            if (prevId != null) {
-                sendDelete(prevId);
+            synchronized (QUEUE_LOCK) {
+                if (ACTIVE_QUEUE.remove(key) != null) {
+                    pruneExpiredLocked(System.currentTimeMillis());
+                    syncGroupIslandLocked(ctx, s, false);
+                }
             }
             return;
         }
 
         SysuiReflect ref = sysuiRef;
-        Context ctx = currentContext();
         if (ref == null || ctx == null) return;
 
         try {
@@ -686,95 +850,26 @@ final class IslandNotice {
             if (content.title.isEmpty() && content.bodyFull.isEmpty()) return;
 
             String pkg = sbn.getPackageName();
-            String islandId = buildIslandId(key);
-            long now = System.currentTimeMillis();
-
-            Object bean = ref.mBeanCreateDefault.invoke(null);
-            ref.mBeanSetOperation.invoke(bean, OP_POST);
-            ref.mBeanSetId.invoke(bean, islandId);
-            ref.mBeanSetBusinessKey.invoke(bean, BUSINESS_NEW_SUPER_X);
-            ref.mBeanSetAtomIslandsType.invoke(bean, ATOM_ISLAND_COMBINATION);
-            ref.mBeanSetPriority.invoke(bean, PRIORITY_NORMAL_NOTI);
-            ref.mBeanSetScrollRemove.invoke(bean, Boolean.TRUE);
-            ref.mBeanSetSourcePkg.invoke(bean, pkg);
-            if (ref.mBeanSetLandingInfo != null) {
-                JSONObject landing = new JSONObject();
-                landing.put("pkgName", pkg);
-                landing.put("type", "app");
-                landing.put("isDeepLink", false);
-                ref.mBeanSetLandingInfo.invoke(bean, landing.toString());
-            }
-            if (ref.mBeanSetTimestamp != null) {
-                ref.mBeanSetTimestamp.invoke(bean, now);
-            }
             int userId = resolveUserId(sbn);
-            ref.mBeanSetUserId.invoke(bean, userId);
-            ref.mBeanSetSupportKeyguardShow.invoke(bean, s.lockscreen);
-            if (ref.mBeanSetDependExposure != null) {
-                ref.mBeanSetDependExposure.invoke(bean, Boolean.FALSE);
-            }
-            if (ref.mBeanSetSupportNewNode != null && ref.mBeanSetNewNode != null) {
-                ref.mBeanSetSupportNewNode.invoke(bean, Boolean.TRUE);
-                ref.mBeanSetNewNode.invoke(bean, NODE_SEQ.incrementAndGet());
-            }
-
-            // 自动收回 vs 常驻直到通知清除（核验自 AtomIslandsDataReceiver / AbstractNotificationHandler）
-            if (s.autoHide) {
-                int sec = s.durationSec;
-                ref.mBeanSetShowTime.invoke(bean, sec);
-                ref.mBeanSetTimeout.invoke(bean, now + sec * 1000L);
-            } else {
-                ref.mBeanSetShowTime.invoke(bean, Integer.MAX_VALUE);
-                ref.mBeanSetTimeout.invoke(bean, now + ((long) Integer.MAX_VALUE) * 1000L);
-            }
-
-            // 点击行为：bigCard=true -> 0 展开大卡；bigCard=false -> 1 直接跳转 PendingIntent
-            PendingIntent clickPi = resolveClickIntent(ctx, sbn, islandId);
-            ref.mBeanSetClickResp.invoke(bean, clickPi);
-            if (s.bigCard) {
-                ref.mBeanSetIslandClick.invoke(bean, 0);
-            } else {
-                ref.mBeanSetIslandClick.invoke(bean, clickPi != null ? 1 : 2);
-            }
-
-            // 胶囊左翼（图标 + 标题/应用名）与右翼（正文摘要），围绕前置摄像头视觉均衡
-            Object left = ref.mLeftCreate.invoke(null);
-            if (!content.capsuleLeft.isEmpty()) {
-                ref.mLeftSetTemplate.invoke(left, LEFT_TEMPLATE_ICON_TEXT);
-                ref.mLeftSetContent.invoke(left, content.capsuleLeft);
-            } else {
-                ref.mLeftSetTemplate.invoke(left, LEFT_TEMPLATE_ICON);
-            }
             Icon icon = extractSafeIcon(ctx, sbn);
-            ref.mLeftSetIcon.invoke(left, icon);
-            ref.mBeanSetLeftIsland.invoke(bean, left);
+            PendingIntent clickPi = resolveClickIntent(ctx, sbn, key);
+            long now = System.currentTimeMillis();
+            long expireAt = s.autoHide ? (now + s.durationSec * 1000L) : Long.MAX_VALUE;
+            ActiveNotice item = new ActiveNotice(
+                    key, pkg, userId, content, icon, clickPi, now, expireAt, NOTICE_SEQ.incrementAndGet());
 
-            Object right = ref.mRightCreate.invoke(null);
-            ref.mRightSetTemplate.invoke(right, RIGHT_TEMPLATE_TEXT);
-            ref.mRightSetContent.invoke(right, content.capsuleRight);
-            ref.mBeanSetRightIsland.invoke(bean, right);
-
-            // 跨进程安全载体：通过未使用的 businessFeature String 传递轻量 JSON 给 :island 大卡渲染
-            if (ref.mBeanSetBusinessFeature != null) {
-                JSONObject payload = new JSONObject();
-                payload.put("v", 1);
-                payload.put("app", truncate(content.appName, PAYLOAD_APP_MAX_LEN));
-                payload.put("title", truncate(content.title, PAYLOAD_TITLE_MAX_LEN));
-                payload.put("body", truncate(content.bodyFull, PAYLOAD_BODY_MAX_LEN));
-                payload.put("when", content.whenMs);
-                payload.put("pkg", pkg);
-                ref.mBeanSetBusinessFeature.invoke(bean, payload.toString());
+            synchronized (QUEUE_LOCK) {
+                pruneExpiredLocked(now);
+                ACTIVE_QUEUE.remove(key); // 移至尾部作为最新一条
+                ACTIVE_QUEUE.put(key, item);
+                while (ACTIVE_QUEUE.size() > MAX_ACTIVE_QUEUE) {
+                    Iterator<String> it = ACTIVE_QUEUE.keySet().iterator();
+                    if (!it.hasNext()) break;
+                    it.next();
+                    it.remove();
+                }
+                syncGroupIslandLocked(ctx, s, true);
             }
-
-            if (ACTIVE_IDS.size() > 128) {
-                ACTIVE_IDS.clear();
-            }
-            ACTIVE_IDS.put(key, islandId);
-            ref.mPostIslandDataBean.invoke(ref.proxyInstance, bean);
-            Log.i(TAG, "[IslandNotice] posted id=" + islandId + " pkg=" + pkg
-                    + " leftTpl=" + (content.capsuleLeft.isEmpty() ? LEFT_TEMPLATE_ICON : LEFT_TEMPLATE_ICON_TEXT)
-                    + " autoHide=" + s.autoHide + " dur=" + s.durationSec
-                    + " bigCard=" + s.bigCard + " lock=" + s.lockscreen);
         } catch (Throwable t) {
             Log.w(TAG, "[IslandNotice] post failed pkg=" + sbn.getPackageName(), t);
         }
@@ -784,32 +879,299 @@ final class IslandNotice {
         if (sbn == null) return;
         String key = sbn.getKey();
         if (key == null || key.isEmpty()) return;
-        String islandId = ACTIVE_IDS.remove(key);
-        if (islandId != null) {
-            sendDelete(islandId);
-            Log.i(TAG, "[IslandNotice] removed id=" + islandId + " pkg=" + sbn.getPackageName());
+        synchronized (QUEUE_LOCK) {
+            if (ACTIVE_QUEUE.remove(key) != null) {
+                pruneExpiredLocked(System.currentTimeMillis());
+                int remain = ACTIVE_QUEUE.size();
+                syncGroupIslandLocked(currentContext(), snapshot, false);
+                Log.i(TAG, "[IslandNotice] removed key=" + key + " pkg=" + sbn.getPackageName()
+                        + " remain=" + remain);
+            }
+        }
+    }
+
+    private static void onExpiryTick() {
+        synchronized (QUEUE_LOCK) {
+            long now = System.currentTimeMillis();
+            boolean changed = pruneExpiredLocked(now);
+            if (changed) {
+                int remain = ACTIVE_QUEUE.size();
+                syncGroupIslandLocked(currentContext(), snapshot, false);
+                Log.i(TAG, "[IslandNotice] expired tick remain=" + remain);
+            } else {
+                rescheduleExpiryLocked(now, snapshot);
+            }
+        }
+    }
+
+    private static boolean pruneExpiredLocked(long now) {
+        if (ACTIVE_QUEUE.isEmpty()) return false;
+        boolean changed = false;
+        Iterator<Map.Entry<String, ActiveNotice>> it = ACTIVE_QUEUE.entrySet().iterator();
+        while (it.hasNext()) {
+            ActiveNotice n = it.next().getValue();
+            if (n.expireAtMs <= now) {
+                it.remove();
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static void rescheduleExpiryLocked(long now, Snapshot s) {
+        Handler h = getMainHandler();
+        if (h == null) return;
+        h.removeCallbacks(EXPIRE_RUNNABLE);
+        if (!s.on || !s.autoHide || ACTIVE_QUEUE.isEmpty()) return;
+        long earliest = Long.MAX_VALUE;
+        for (ActiveNotice n : ACTIVE_QUEUE.values()) {
+            if (n.expireAtMs < earliest) {
+                earliest = n.expireAtMs;
+            }
+        }
+        if (earliest < Long.MAX_VALUE) {
+            long delay = Math.max(50L, earliest - now);
+            h.postDelayed(EXPIRE_RUNNABLE, delay);
+        }
+    }
+
+    private static void syncGroupIslandLocked(Context ctx, Snapshot s, boolean isNewArrival) {
+        SysuiReflect ref = sysuiRef;
+        Handler h = getMainHandler();
+        if (h != null) h.removeCallbacks(EXPIRE_RUNNABLE);
+
+        if (!s.on || ACTIVE_QUEUE.isEmpty()) {
+            if (groupPosted) {
+                sendDelete(GROUP_ISLAND_ID);
+                groupPosted = false;
+            }
+            return;
+        }
+        if (ref == null) return;
+
+        // 按最新优先收集活跃队列（LinkedHashMap 尾部为最新）
+        List<ActiveNotice> newestFirst = new ArrayList<>(ACTIVE_QUEUE.size());
+        for (ActiveNotice n : ACTIVE_QUEUE.values()) {
+            newestFirst.add(n);
+        }
+        Collections.reverse(newestFirst);
+
+        int count = newestFirst.size();
+        ActiveNotice latest = newestFirst.get(0);
+        ActiveNotice secondIconNotice = null;
+        int secondIconIdx = -1;
+        if (count >= 2) {
+            // 优先挑选不同应用的最新通知图标，其次回退第 2 条通知图标
+            for (int i = 1; i < count; i++) {
+                ActiveNotice cand = newestFirst.get(i);
+                if (!TextUtils.equals(cand.pkg, latest.pkg) && cand.icon != null) {
+                    secondIconNotice = cand;
+                    secondIconIdx = i;
+                    break;
+                }
+            }
+            if (secondIconNotice == null) {
+                secondIconNotice = newestFirst.get(1);
+                secondIconIdx = 1;
+            }
+        }
+        PendingIntent secondClickPi = count >= 2 ? newestFirst.get(1).clickPi : null;
+
+        try {
+            long now = System.currentTimeMillis();
+            Object bean = ref.mBeanCreateDefault.invoke(null);
+            ref.mBeanSetOperation.invoke(bean, OP_POST);
+            ref.mBeanSetId.invoke(bean, GROUP_ISLAND_ID);
+            ref.mBeanSetBusinessKey.invoke(bean, BUSINESS_NEW_SUPER_X);
+            ref.mBeanSetAtomIslandsType.invoke(bean, ATOM_ISLAND_COMBINATION);
+            ref.mBeanSetPriority.invoke(bean, PRIORITY_NORMAL_NOTI);
+            ref.mBeanSetScrollRemove.invoke(bean, Boolean.TRUE);
+            ref.mBeanSetSourcePkg.invoke(bean, latest.pkg);
+            if (ref.mBeanSetLandingInfo != null) {
+                JSONObject landing = new JSONObject();
+                landing.put("pkgName", latest.pkg);
+                landing.put("type", "app");
+                landing.put("isDeepLink", false);
+                ref.mBeanSetLandingInfo.invoke(bean, landing.toString());
+            }
+            if (ref.mBeanSetTimestamp != null) {
+                ref.mBeanSetTimestamp.invoke(bean, now);
+            }
+            ref.mBeanSetUserId.invoke(bean, latest.userId);
+            ref.mBeanSetSupportKeyguardShow.invoke(bean, s.lockscreen);
+            if (ref.mBeanSetDependExposure != null) {
+                ref.mBeanSetDependExposure.invoke(bean, Boolean.FALSE);
+            }
+            if (ref.mBeanSetSupportNewNode != null && ref.mBeanSetNewNode != null) {
+                if (isNewArrival || !groupPosted) {
+                    currentNodeSeq = NODE_SEQ.incrementAndGet();
+                }
+                ref.mBeanSetSupportNewNode.invoke(bean, Boolean.TRUE);
+                ref.mBeanSetNewNode.invoke(bean, currentNodeSeq);
+            }
+
+            // 自动收回（每条独立过期，此处给服务端留 2s 兜底缓冲，精确过期由 EXPIRE_RUNNABLE 调度）vs 常驻
+            if (s.autoHide) {
+                long maxExpire = now + 1000L;
+                for (ActiveNotice n : newestFirst) {
+                    if (n.expireAtMs < Long.MAX_VALUE && n.expireAtMs > maxExpire) {
+                        maxExpire = n.expireAtMs;
+                    }
+                }
+                long remainMs = Math.max(1000L, maxExpire - now);
+                int showSec = (int) Math.max(2L, Math.min(Integer.MAX_VALUE / 2, (remainMs + 2999L) / 1000L));
+                ref.mBeanSetShowTime.invoke(bean, showSec);
+                ref.mBeanSetTimeout.invoke(bean, now + remainMs + 2000L);
+            } else {
+                ref.mBeanSetShowTime.invoke(bean, Integer.MAX_VALUE);
+                ref.mBeanSetTimeout.invoke(bean, now + ((long) Integer.MAX_VALUE) * 1000L);
+            }
+
+            ref.mBeanSetClickResp.invoke(bean, latest.clickPi);
+            if (s.bigCard) {
+                ref.mBeanSetIslandClick.invoke(bean, 0);
+            } else {
+                ref.mBeanSetIslandClick.invoke(bean, latest.clickPi != null ? 1 : 2);
+            }
+
+            // 按 1 / 2 / 3+ 条通知分配左右翼模板与双图标载体
+            int leftTpl;
+            String leftText;
+            String rightText;
+            if (count == 1) {
+                leftText = latest.content.capsuleLeft;
+                rightText = latest.content.capsuleRight;
+                leftTpl = !leftText.isEmpty() ? LEFT_TEMPLATE_ICON_TEXT : LEFT_TEMPLATE_ICON;
+            } else if (count == 2) {
+                String[] wings2 = allocateDualCapsuleWings(latest.content, latest.pkg);
+                leftText = wings2[0];
+                rightText = wings2[1];
+                leftTpl = !leftText.isEmpty() ? LEFT_TEMPLATE_ICON_TEXT : LEFT_TEMPLATE_ICON;
+            } else {
+                // 3+ 条通知：左翼专注展示「双图标 + (+N) 数量标记」，右翼展示最新通知摘要，避免左翼 1 字截断
+                leftTpl = LEFT_TEMPLATE_ICON;
+                leftText = "";
+                rightText = formatMultiRightSummary(latest.content);
+            }
+
+            Object left = ref.mLeftCreate.invoke(null);
+            ref.mLeftSetTemplate.invoke(left, leftTpl);
+            if (leftTpl == LEFT_TEMPLATE_ICON_TEXT) {
+                ref.mLeftSetContent.invoke(left, leftText);
+            }
+            ref.mLeftSetIcon.invoke(left, latest.icon);
+            ref.mBeanSetLeftIsland.invoke(bean, left);
+
+            Object right = ref.mRightCreate.invoke(null);
+            ref.mRightSetTemplate.invoke(right, RIGHT_TEMPLATE_TEXT);
+            ref.mRightSetContent.invoke(right, rightText);
+            if (ref.mRightSetIcon != null) {
+                ref.mRightSetIcon.invoke(right, secondIconNotice != null ? secondIconNotice.icon : null);
+            }
+            if (ref.mRightSetButtonClickResp != null) {
+                ref.mRightSetButtonClickResp.invoke(right, secondClickPi);
+            }
+            ref.mBeanSetRightIsland.invoke(bean, right);
+
+            // 跨进程 JSON 载体：传递合并数量、双图标归属及最多 4 条通知列表供 :island 左翼与大卡使用
+            if (ref.mBeanSetBusinessFeature != null) {
+                JSONObject payload = new JSONObject();
+                payload.put("v", 2);
+                payload.put("count", count);
+                payload.put("app", truncate(latest.content.appName, PAYLOAD_APP_MAX_LEN));
+                payload.put("title", truncate(latest.content.title, PAYLOAD_TITLE_MAX_LEN));
+                payload.put("body", truncate(latest.content.bodyFull, PAYLOAD_BODY_MAX_LEN));
+                payload.put("when", latest.content.whenMs);
+                payload.put("pkg", latest.pkg);
+                if (count >= 2) {
+                    payload.put("icon1Pkg", latest.pkg);
+                    payload.put("icon2Pkg", secondIconNotice != null ? secondIconNotice.pkg : "");
+                    payload.put("icon2Idx", secondIconIdx);
+                    JSONArray arr = new JSONArray();
+                    int limit = Math.min(count, MAX_BIG_CARD_ITEMS);
+                    for (int i = 0; i < limit; i++) {
+                        ActiveNotice an = newestFirst.get(i);
+                        JSONObject itemObj = new JSONObject();
+                        itemObj.put("pkg", an.pkg);
+                        itemObj.put("app", truncate(an.content.appName, ITEM_APP_MAX_LEN));
+                        itemObj.put("title", truncate(an.content.title, ITEM_TITLE_MAX_LEN));
+                        itemObj.put("body", truncate(an.content.bodyFull, ITEM_BODY_MAX_LEN));
+                        itemObj.put("when", an.content.whenMs);
+                        arr.put(itemObj);
+                    }
+                    payload.put("items", arr);
+                }
+                ref.mBeanSetBusinessFeature.invoke(bean, payload.toString());
+            }
+
+            ref.mPostIslandDataBean.invoke(ref.proxyInstance, bean);
+            groupPosted = true;
+            rescheduleExpiryLocked(now, s);
+            Log.i(TAG, "[IslandNotice] posted id=" + GROUP_ISLAND_ID + " count=" + count
+                    + " pkg=" + latest.pkg
+                    + " leftTpl=" + leftTpl
+                    + " autoHide=" + s.autoHide + " dur=" + s.durationSec
+                    + " bigCard=" + s.bigCard + " lock=" + s.lockscreen);
+        } catch (Throwable t) {
+            Log.w(TAG, "[IslandNotice] syncGroupIsland failed count=" + count, t);
         }
     }
 
     private static void clearAllPostedIslandsAsync() {
-        if (ACTIVE_IDS.isEmpty() || sysuiRef == null) return;
+        if (sysuiRef == null) return;
         Runnable task = () -> {
-            List<String> ids = new ArrayList<>();
-            for (Map.Entry<String, String> e : ACTIVE_IDS.entrySet()) {
-                if (ACTIVE_IDS.remove(e.getKey(), e.getValue())) {
-                    ids.add(e.getValue());
+            int cleared;
+            synchronized (QUEUE_LOCK) {
+                cleared = ACTIVE_QUEUE.size();
+                ACTIVE_QUEUE.clear();
+                Handler h = getMainHandler();
+                if (h != null) h.removeCallbacks(EXPIRE_RUNNABLE);
+                if (groupPosted || cleared > 0) {
+                    sendDelete(GROUP_ISLAND_ID);
+                    groupPosted = false;
                 }
             }
-            for (String id : ids) {
-                sendDelete(id);
-            }
-            if (!ids.isEmpty()) {
-                Log.i(TAG, "[IslandNotice] cleared posted islands count=" + ids.size());
+            if (cleared > 0) {
+                Log.i(TAG, "[IslandNotice] cleared posted islands count=" + cleared);
             }
         };
+        runOnMain(task);
+    }
+
+    private static void refreshActiveQueueOnConfigChangeAsync(Snapshot s) {
+        if (sysuiRef == null) return;
+        runOnMain(() -> {
+            synchronized (QUEUE_LOCK) {
+                if (ACTIVE_QUEUE.isEmpty()) return;
+                long now = System.currentTimeMillis();
+                List<ActiveNotice> updated = new ArrayList<>(ACTIVE_QUEUE.size());
+                for (ActiveNotice n : ACTIVE_QUEUE.values()) {
+                    long newExp = s.autoHide ? (now + s.durationSec * 1000L) : Long.MAX_VALUE;
+                    updated.add(n.withExpireAt(newExp));
+                }
+                ACTIVE_QUEUE.clear();
+                for (ActiveNotice n : updated) {
+                    ACTIVE_QUEUE.put(n.key, n);
+                }
+                syncGroupIslandLocked(currentContext(), s, false);
+            }
+        });
+    }
+
+    private static Handler getMainHandler() {
+        Handler h = mainHandler;
+        if (h != null) return h;
         Looper ml = Looper.getMainLooper();
-        if (ml != null && Looper.myLooper() != ml) {
-            new Handler(ml).post(task);
+        if (ml == null) return null;
+        h = new Handler(ml);
+        mainHandler = h;
+        return h;
+    }
+
+    private static void runOnMain(Runnable task) {
+        Handler h = getMainHandler();
+        if (h != null && Looper.myLooper() != Looper.getMainLooper()) {
+            h.post(task);
         } else {
             task.run();
         }
@@ -826,11 +1188,6 @@ final class IslandNotice {
         } catch (Throwable t) {
             Log.w(TAG, "[IslandNotice] sendDelete failed id=" + islandId, t);
         }
-    }
-
-    private static String buildIslandId(String sbnKey) {
-        // 保持唯一且轻量，带固定自有前缀 fsx_noti_
-        return ID_PREFIX + sbnKey;
     }
 
     // =========================================================================
@@ -909,7 +1266,43 @@ final class IslandNotice {
         String[] wings = allocateCapsuleWings(appName, pkg, title, bodySummary);
         long whenMs = n.when > 0 ? n.when : sbn.getPostTime();
         if (whenMs <= 0) whenMs = System.currentTimeMillis();
-        return new NoticeContent(appName, title, bodyFull, wings[0], wings[1], whenMs);
+        return new NoticeContent(appName, title, bodyFull, bodySummary, wings[0], wings[1], whenMs);
+    }
+
+    /** 2 条合并胶囊左右翼文案分配：左翼双图标占 ~36dp，旁侧紧凑放最新标题/应用名（<=8 视觉宽），右翼放正文摘要。 */
+    private static String[] allocateDualCapsuleWings(NoticeContent content, String pkg) {
+        String cleanBody = stripLeadingTitle(content.bodySummary, content.title);
+        if (!content.title.isEmpty() && !cleanBody.isEmpty()) {
+            return new String[]{
+                    truncateVisual(content.title, LEFT_DUAL_VISUAL_MAX),
+                    truncateVisual(cleanBody, RIGHT_VISUAL_MAX)
+            };
+        }
+        String primary = !content.title.isEmpty() ? content.title : content.bodySummary;
+        if (primary.isEmpty()) {
+            return new String[]{"", ""};
+        }
+        boolean usableApp = !content.appName.isEmpty()
+                && !content.appName.equals(primary)
+                && !content.appName.equals(pkg);
+        if (usableApp) {
+            return new String[]{
+                    truncateVisual(content.appName, LEFT_DUAL_VISUAL_MAX),
+                    truncateVisual(primary, RIGHT_VISUAL_MAX)
+            };
+        }
+        return new String[]{"", truncateVisual(primary, RIGHT_VISUAL_MAX)};
+    }
+
+    /** 3+ 条合并胶囊右翼摘要：左翼专注展示「双图标 + (+N) 数量标记」，右翼紧凑合并最新标题与正文。 */
+    private static String formatMultiRightSummary(NoticeContent content) {
+        String cleanBody = stripLeadingTitle(content.bodySummary, content.title);
+        if (!content.title.isEmpty() && !cleanBody.isEmpty()) {
+            return truncateVisual(content.title + ": " + cleanBody, RIGHT_VISUAL_MAX);
+        }
+        String primary = !content.title.isEmpty() ? content.title : content.bodySummary;
+        if (primary.isEmpty()) primary = content.appName;
+        return truncateVisual(primary, RIGHT_VISUAL_MAX);
     }
 
     /**
@@ -1315,6 +1708,211 @@ final class IslandNotice {
         } catch (Throwable t) {
             warn(module, "[IslandNotice] hook NewSuperXLoader.generateCardView failed", t);
         }
+
+        // Hook 3d-3g: AtomMainIslandLeftTemplate — 多条合并通知左翼清晰显示「双图标 + (+N) 数量标记」
+        try {
+            Class<?> cLeftTpl = Class.forName(CLS_LEFT_TEMPLATE, false, cl);
+            Class<?> cBean = Class.forName(CLS_ATOM_BEAN, false, cl);
+
+            Method mUpdateView = findMethod(cLeftTpl, "updateView", cBean);
+            if (mUpdateView != null) {
+                module.hook(mUpdateView).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object self = chain.getThisObject();
+                    Object bean = chain.getArg(0);
+                    GroupPayload payload = null;
+                    boolean nowMerged = false;
+                    boolean wasMerged = false;
+                    MultiNoticeLeftView mv = null;
+                    boolean toggled = false;
+                    try {
+                        if (self instanceof LinearLayout) {
+                            LinearLayout tpl = (LinearLayout) self;
+                            mv = LEFT_MULTI_VIEWS.get(tpl);
+                            wasMerged = mv != null && mv.getVisibility() == View.VISIBLE;
+                            if (isOurAtomBean(bean)) {
+                                payload = parseGroupPayload(bean);
+                                nowMerged = payload != null && payload.count >= 2;
+                            }
+                            toggled = (wasMerged != nowMerged);
+                            if (toggled) {
+                                // 进出合并态时清空 mLastLeftIcon 并同步切换，确保原版完整刷新且不触发异步动画错位
+                                if (wasMerged && mv != null) {
+                                    mv.suppressAnim = true;
+                                    mv.clearAndHide();
+                                }
+                                clearLeftLastIcon(tpl);
+                            }
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "[IslandNotice] leftTemplate pre-updateView error", t);
+                    }
+
+                    Object ret;
+                    try {
+                        ret = chain.proceed();
+                    } finally {
+                        if (mv != null) mv.suppressAnim = false;
+                    }
+
+                    try {
+                        if (self instanceof LinearLayout) {
+                            LinearLayout tpl = (LinearLayout) self;
+                            if (nowMerged) {
+                                applyMergedLeftView(tpl, bean, payload);
+                            } else {
+                                MultiNoticeLeftView cur = LEFT_MULTI_VIEWS.get(tpl);
+                                if (cur != null) {
+                                    cur.clearAndHide();
+                                }
+                            }
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "[IslandNotice] leftTemplate post-updateView error", t);
+                    }
+                    return ret;
+                });
+                info(module, "[IslandNotice] hook installed [island]: " + CLS_LEFT_TEMPLATE + ".updateView");
+            } else {
+                warn(module, "[IslandNotice] method not found: AtomMainIslandLeftTemplate.updateView", null);
+            }
+
+            Method mSetVisBool = findMethod(cLeftTpl, "setLeftIconViewVisible", boolean.class);
+            if (mSetVisBool != null) {
+                module.hook(mSetVisBool).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self instanceof LinearLayout) {
+                            LinearLayout tpl = (LinearLayout) self;
+                            Object mainBean = readLeftMainBean(tpl);
+                            if (isOurMergedBean(mainBean)) {
+                                // 原版 1 参重载用 mImageSwitcher.getVisibility()==0 推导可见性，合并态下 mImageSwitcher 为 GONE，
+                                // 若放行会把左翼错误置为 GONE（导致大卡展开再收起后左翼变空白）
+                                hideNativeLeftIcons(tpl);
+                                return null;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return chain.proceed();
+                });
+                info(module, "[IslandNotice] hook installed [island]: " + CLS_LEFT_TEMPLATE + ".setLeftIconViewVisible(boolean)");
+            }
+
+            Method mSetVis = findMethod(cLeftTpl, "setLeftIconViewVisible", boolean.class, int.class);
+            if (mSetVis != null) {
+                module.hook(mSetVis).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    try {
+                        Object self = chain.getThisObject();
+                        Object visObj = chain.getArg(1);
+                        int vis = visObj instanceof Integer ? (Integer) visObj : View.GONE;
+                        if (self instanceof LinearLayout) {
+                            LinearLayout tpl = (LinearLayout) self;
+                            Object mainBean = readLeftMainBean(tpl);
+                            GroupPayload payload = isOurAtomBean(mainBean) ? parseGroupPayload(mainBean) : null;
+                            if (payload != null && payload.count >= 2) {
+                                MultiNoticeLeftView mv = LEFT_MULTI_VIEWS.get(tpl);
+                                if (vis == View.VISIBLE) {
+                                    if (mv == null || mv.isEmpty()) {
+                                        applyMergedLeftView(tpl, mainBean, payload);
+                                    } else {
+                                        hideNativeLeftIcons(tpl);
+                                        mv.setVisibility(View.VISIBLE);
+                                    }
+                                    return null;
+                                } else if (mv != null) {
+                                    mv.setVisibility(vis);
+                                }
+                            } else {
+                                MultiNoticeLeftView mv = LEFT_MULTI_VIEWS.get(tpl);
+                                if (mv != null && mv.getVisibility() != View.GONE) {
+                                    mv.clearAndHide();
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return chain.proceed();
+                });
+                info(module, "[IslandNotice] hook installed [island]: " + CLS_LEFT_TEMPLATE + ".setLeftIconViewVisible");
+            }
+
+            Method mAttach = findMethod(cLeftTpl, "onAttachedToWindow");
+            if (mAttach != null) {
+                module.hook(mAttach).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object ret = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self instanceof LinearLayout) {
+                            restoreMergedLeftViewIfNeeded((LinearLayout) self);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return ret;
+                });
+                info(module, "[IslandNotice] hook installed [island]: " + CLS_LEFT_TEMPLATE + ".onAttachedToWindow");
+            }
+
+            Method mVisChanged = findMethod(cLeftTpl, "onVisibilityChanged", View.class, int.class);
+            if (mVisChanged != null) {
+                module.hook(mVisChanged).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object ret = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        Object visObj = chain.getArg(1);
+                        if (self instanceof LinearLayout
+                                && visObj instanceof Integer
+                                && ((Integer) visObj) == View.VISIBLE) {
+                            restoreMergedLeftViewIfNeeded((LinearLayout) self);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return ret;
+                });
+                info(module, "[IslandNotice] hook installed [island]: " + CLS_LEFT_TEMPLATE + ".onVisibilityChanged");
+            }
+
+            Method mNeedAnim = findMethod(cLeftTpl, "needAnimation", int.class);
+            if (mNeedAnim != null) {
+                module.hook(mNeedAnim).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self instanceof LinearLayout) {
+                            LinearLayout tpl = (LinearLayout) self;
+                            MultiNoticeLeftView mv = LEFT_MULTI_VIEWS.get(tpl);
+                            boolean mvActive = mv != null && (mv.getVisibility() == View.VISIBLE || mv.suppressAnim);
+                            if (mvActive || isOurMergedBean(readLeftMainBean(tpl))) {
+                                // 合并通知切换同步更新，避免 IslandElementAnimator 异步恢复 mImageSwitcher
+                                return Boolean.FALSE;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return chain.proceed();
+                });
+                info(module, "[IslandNotice] hook installed [island]: " + CLS_LEFT_TEMPLATE + ".needAnimation");
+            }
+
+            Method mDetach = findMethod(cLeftTpl, "onDetachedFromWindow");
+            if (mDetach != null) {
+                module.hook(mDetach).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object ret = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self instanceof LinearLayout) {
+                            MultiNoticeLeftView mv = LEFT_MULTI_VIEWS.get(self);
+                            if (mv != null) {
+                                mv.clearAndHide();
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return ret;
+                });
+                info(module, "[IslandNotice] hook installed [island]: " + CLS_LEFT_TEMPLATE + ".onDetachedFromWindow");
+            }
+        } catch (Throwable t) {
+            warn(module, "[IslandNotice] hook AtomMainIslandLeftTemplate failed", t);
+        }
     }
 
     private static boolean isOurAtomBean(Object bean) {
@@ -1325,6 +1923,529 @@ final class IslandNotice {
             return id instanceof String && ((String) id).startsWith(ID_PREFIX);
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    private static boolean isOurMergedBean(Object bean) {
+        if (!isOurAtomBean(bean)) return false;
+        GroupPayload p = parseGroupPayload(bean);
+        return p != null && p.count >= 2;
+    }
+
+    private static GroupPayload parseGroupPayload(Object bean) {
+        IslandReflect ref = islandRef;
+        if (ref == null || bean == null || ref.mBeanGetBusinessFeature == null) return null;
+        try {
+            Object raw = ref.mBeanGetBusinessFeature.invoke(bean);
+            if (!(raw instanceof String) || ((String) raw).isEmpty()) return null;
+            JSONObject obj = new JSONObject((String) raw);
+            int count = obj.optInt("count", 1);
+            String app = obj.optString("app", "");
+            String title = obj.optString("title", "");
+            String body = obj.optString("body", "");
+            long when = obj.optLong("when", 0L);
+            String pkg = obj.optString("pkg", "");
+            String icon1Pkg = obj.optString("icon1Pkg", pkg);
+            String icon2Pkg = obj.optString("icon2Pkg", "");
+            int icon2Idx = obj.optInt("icon2Idx", 1);
+            List<CardItem> items = new ArrayList<>();
+            JSONArray arr = obj.optJSONArray("items");
+            if (arr != null) {
+                int len = Math.min(arr.length(), MAX_BIG_CARD_ITEMS);
+                for (int i = 0; i < len; i++) {
+                    JSONObject it = arr.optJSONObject(i);
+                    if (it == null) continue;
+                    items.add(new CardItem(
+                            it.optString("pkg", ""),
+                            it.optString("app", ""),
+                            it.optString("title", ""),
+                            it.optString("body", ""),
+                            it.optLong("when", 0L)
+                    ));
+                }
+            }
+            return new GroupPayload(count, app, title, body, when, pkg, icon1Pkg, icon2Pkg, icon2Idx, items);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object readLeftMainBean(LinearLayout tpl) {
+        IslandReflect ref = islandRef;
+        if (ref == null || ref.fLeftMainBean == null || tpl == null) return null;
+        try {
+            return ref.fLeftMainBean.get(tpl);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void clearLeftLastIcon(LinearLayout tpl) {
+        IslandReflect ref = islandRef;
+        if (ref == null || ref.fLeftLastIcon == null || tpl == null) return;
+        try {
+            ref.fLeftLastIcon.set(tpl, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void hideNativeLeftIcons(LinearLayout tpl) {
+        IslandReflect ref = islandRef;
+        if (ref == null || tpl == null) return;
+        try {
+            if (ref.fLeftImageSwitcher != null) {
+                Object v = ref.fLeftImageSwitcher.get(tpl);
+                if (v instanceof View) ((View) v).setVisibility(View.GONE);
+            }
+            if (ref.fLeftGenEffectView != null) {
+                Object v = ref.fLeftGenEffectView.get(tpl);
+                if (v instanceof View) ((View) v).setVisibility(View.GONE);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void restoreMergedLeftViewIfNeeded(LinearLayout tpl) {
+        if (tpl == null) return;
+        try {
+            Object mainBean = readLeftMainBean(tpl);
+            if (!isOurAtomBean(mainBean)) return;
+            GroupPayload payload = parseGroupPayload(mainBean);
+            if (payload == null || payload.count < 2) return;
+            MultiNoticeLeftView mv = LEFT_MULTI_VIEWS.get(tpl);
+            if (mv == null || mv.getVisibility() != View.VISIBLE || mv.isEmpty()) {
+                applyMergedLeftView(tpl, mainBean, payload);
+            } else {
+                hideNativeLeftIcons(tpl);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "[IslandNotice] restoreMergedLeftViewIfNeeded failed", t);
+        }
+    }
+
+    private static void applyMergedLeftView(LinearLayout tpl, Object bean, GroupPayload payload) throws Throwable {
+        IslandReflect ref = islandRef;
+        if (ref == null || tpl == null || bean == null || payload == null) return;
+
+        Context ctx = tpl.getContext();
+        float density = ctx.getResources().getDisplayMetrics().density;
+        int defaultIconSize = readIntField(ref.fLeftDefaultIconSize, tpl, Math.round(20f * density));
+        if (defaultIconSize <= 0) defaultIconSize = Math.round(20f * density);
+        int defaultIconRadius = readIntField(ref.fLeftDefaultIconRoundSize, tpl, Math.round(6f * density));
+        if (defaultIconRadius <= 0) defaultIconRadius = Math.round(6f * density);
+        int iconPadding = readIntField(ref.fLeftIconPadding, tpl, Math.round(10f * density));
+        int iconTextSpacing = readIntField(ref.fLeftIconTextSpacing, tpl, Math.round(4f * density));
+
+        int baseState = 2;
+        if (ref.fLeftAmbientState != null && ref.fAmbientBaseState != null) {
+            Object amb = ref.fLeftAmbientState.get(tpl);
+            if (amb != null) {
+                baseState = ref.fAmbientBaseState.getInt(amb);
+            }
+        }
+        boolean compactDual = (baseState == 3);
+
+        int leftTpl = LEFT_TEMPLATE_ICON;
+        if (ref.mBeanGetLeftTemplate != null) {
+            Object lt = ref.mBeanGetLeftTemplate.invoke(bean);
+            if (lt instanceof Integer) leftTpl = (Integer) lt;
+        }
+
+        Icon icon1 = null;
+        Object i1 = ref.mBeanGetLeftIcon.invoke(bean);
+        if (i1 instanceof Icon) icon1 = (Icon) i1;
+        if (icon1 == null && !payload.icon1Pkg.isEmpty()) {
+            icon1 = loadAppIconCached(ctx, payload.icon1Pkg);
+        }
+
+        Icon icon2 = null;
+        if (ref.mBeanGetRightIcon != null) {
+            Object i2 = ref.mBeanGetRightIcon.invoke(bean);
+            if (i2 instanceof Icon) icon2 = (Icon) i2;
+        }
+        if (icon2 == null && !payload.icon2Pkg.isEmpty()) {
+            icon2 = loadAppIconCached(ctx, payload.icon2Pkg);
+        }
+        if (icon2 == null) icon2 = icon1;
+
+        MultiNoticeLeftView mv = LEFT_MULTI_VIEWS.get(tpl);
+        if (mv == null) {
+            mv = new MultiNoticeLeftView(ctx);
+            LEFT_MULTI_VIEWS.put(tpl, mv);
+        }
+        if (mv.getParent() != tpl) {
+            if (mv.getParent() instanceof ViewGroup) {
+                ((ViewGroup) mv.getParent()).removeView(mv);
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.gravity = Gravity.CENTER_VERTICAL;
+            tpl.addView(mv, 0, lp);
+        } else if (tpl.getChildAt(0) != mv) {
+            tpl.removeView(mv);
+            tpl.addView(mv, 0);
+        }
+
+        int extraCount = Math.max(0, payload.count - 2);
+        boolean changed = mv.bind(ctx, icon1, icon2, extraCount, defaultIconSize, defaultIconRadius, compactDual);
+        hideNativeLeftIcons(tpl);
+        if (mv.getVisibility() != View.VISIBLE) {
+            mv.setVisibility(View.VISIBLE);
+            changed = true;
+        }
+
+        // 左翼文案同步：3+ 条（leftTemplate=101）或双岛态隐藏文字，2 条带标题（leftTemplate=1）保持 4dp 间距
+        if (ref.fLeftTextSwitcher != null) {
+            Object tsObj = ref.fLeftTextSwitcher.get(tpl);
+            if (tsObj instanceof View) {
+                View ts = (View) tsObj;
+                if (leftTpl == LEFT_TEMPLATE_ICON || compactDual) {
+                    if (ts.getVisibility() != View.GONE) {
+                        ts.setVisibility(View.GONE);
+                        changed = true;
+                    }
+                } else {
+                    ViewGroup.LayoutParams tlp = ts.getLayoutParams();
+                    if (tlp instanceof ViewGroup.MarginLayoutParams) {
+                        ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) tlp;
+                        if (mlp.getMarginStart() != iconTextSpacing) {
+                            mlp.setMarginStart(iconTextSpacing);
+                            ts.setLayoutParams(mlp);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 边距微调：双岛态收紧起点边距以贴合 64dp 上限；3+ 条合并态收紧为 8dp 以兼容左伸模式 246px 宽度上限
+        int startPad;
+        if (compactDual) {
+            startPad = Math.round(6f * density);
+        } else if (leftTpl == LEFT_TEMPLATE_ICON && extraCount > 0) {
+            startPad = Math.min(iconPadding, Math.round(8f * density));
+        } else {
+            startPad = iconPadding;
+        }
+        boolean rtl = tpl.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        int padL = rtl ? 0 : startPad;
+        int padR = rtl ? startPad : 0;
+        if (tpl.getPaddingLeft() != padL || tpl.getPaddingRight() != padR) {
+            tpl.setPadding(padL, tpl.getPaddingTop(), padR, tpl.getPaddingBottom());
+            changed = true;
+        }
+
+        if (changed) {
+            tpl.requestLayout();
+        }
+    }
+
+    private static int readIntField(Field f, Object obj, int fallback) {
+        if (f == null || obj == null) return fallback;
+        try {
+            return f.getInt(obj);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static Icon loadAppIconCached(Context ctx, String pkg) {
+        if (ctx == null || pkg == null || pkg.isEmpty()) return null;
+        Icon cached = APP_ICON_CACHE.get(pkg);
+        if (cached != null) return cached;
+        try {
+            Drawable d = ctx.getPackageManager().getApplicationIcon(pkg);
+            Bitmap bmp = drawableToBitmap(d, ICON_MAX_PX);
+            if (bmp != null) {
+                Icon icon = Icon.createWithBitmap(bmp);
+                if (APP_ICON_CACHE.size() > 128) APP_ICON_CACHE.clear();
+                APP_ICON_CACHE.put(pkg, icon);
+                return icon;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * 左翼合并视图：[双图标叠层 DualIconView] + [圆角药丸数量标记 "+N" TextView]。
+     * - DualIconView 继承 View（非 TextView / 非 iv_menu_item），浅色液态玻璃下保持全彩不被反色；
+     * - 数量标记 badgeView 为 TextView（白色文字 + 半透明白药丸底），深色下清晰可读，浅色液态玻璃下由
+     *   ModuleEntry.updateTextInvert 自动反色为深色药丸 + 黑色文字，天然适配深浅背景。
+     */
+    private static final class MultiNoticeLeftView extends LinearLayout {
+        private final DualIconView dualIconView;
+        private final TextView badgeView;
+        private final GradientDrawable badgeBg;
+        boolean suppressAnim;
+        private int lastExtra = -1;
+        private int lastIconSize = -1;
+        private boolean lastCompact;
+
+        MultiNoticeLeftView(Context ctx) {
+            super(ctx);
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setClipChildren(false);
+            setClipToPadding(false);
+
+            dualIconView = new DualIconView(ctx);
+            addView(dualIconView, new LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            badgeBg = new GradientDrawable();
+            badgeBg.setShape(GradientDrawable.RECTANGLE);
+            badgeBg.setColor(Color.argb(60, 255, 255, 255));
+
+            badgeView = new TextView(ctx);
+            badgeView.setGravity(Gravity.CENTER);
+            badgeView.setSingleLine(true);
+            badgeView.setIncludeFontPadding(false);
+            badgeView.setTextColor(Color.WHITE);
+            badgeView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            badgeView.setBackground(badgeBg);
+            badgeView.setVisibility(GONE);
+            addView(badgeView, new LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        boolean bind(Context ctx, Icon icon1, Icon icon2, int extraCount,
+                     int baseIconSize, int baseIconRadius, boolean compactDual) {
+            int effSize = compactDual ? Math.max(16, Math.round(baseIconSize * 0.90f)) : baseIconSize;
+            int effRadius = compactDual ? Math.max(4, Math.round(baseIconRadius * 0.90f)) : baseIconRadius;
+            boolean changed = dualIconView.bind(ctx, icon1, icon2, effSize, effRadius, compactDual);
+
+            if (extraCount != lastExtra || effSize != lastIconSize || compactDual != lastCompact) {
+                lastExtra = extraCount;
+                lastIconSize = effSize;
+                lastCompact = compactDual;
+                changed = true;
+
+                if (extraCount > 0) {
+                    String label = extraCount > 99 ? "+99" : ("+" + extraCount);
+                    badgeView.setText(label);
+                    int pillH = Math.max(16, Math.round(effSize * 0.90f));
+                    int minW = Math.max(pillH, Math.round(effSize * (compactDual ? 0.96f : 1.00f)));
+                    int padH = Math.max(4, Math.round(effSize * (compactDual ? 0.16f : 0.20f)));
+                    int gap = Math.max(3, Math.round(effSize * (compactDual ? 0.12f : 0.17f)));
+                    badgeBg.setCornerRadius(pillH / 2f);
+                    badgeView.setTextSize(TypedValue.COMPLEX_UNIT_PX, effSize * (compactDual ? 0.48f : 0.51f));
+                    badgeView.setMinWidth(minW);
+                    badgeView.setMinimumWidth(minW);
+                    badgeView.setPadding(padH, 0, padH, 0);
+                    LayoutParams blp = (LayoutParams) badgeView.getLayoutParams();
+                    blp.height = pillH;
+                    blp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    blp.setMarginStart(gap);
+                    badgeView.setLayoutParams(blp);
+                    badgeView.setVisibility(VISIBLE);
+                } else {
+                    badgeView.setVisibility(GONE);
+                }
+            }
+            return changed;
+        }
+
+        boolean isEmpty() {
+            return dualIconView.isEmpty();
+        }
+
+        void clearAndHide() {
+            setVisibility(GONE);
+            dualIconView.clear();
+            badgeView.setVisibility(GONE);
+            lastExtra = -1;
+            lastIconSize = -1;
+        }
+    }
+
+    /**
+     * 高清双图标叠层绘制视图：
+     * 仅在 bind 时离线合成原生分辨率 ARGB_8888 位图（onDraw 零分配、硬件加速直接 drawBitmap）；
+     * 两枚 20dp 圆角图标以精致 22% 叠层排布，并在前景图标外缘用 PorterDuff.Mode.CLEAR 挖出 1.5dp 透明缝隙，
+     * 无论深色原版黑底或浅色液态玻璃都能透出底层材质、边缘利落不糊。
+     */
+    private static final class DualIconView extends View {
+        private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private Bitmap cachedBmp;
+        private Icon lastIcon1;
+        private Icon lastIcon2;
+        private int lastSize = -1;
+        private int lastRadius = -1;
+        private boolean lastCompact;
+        private boolean lastRtl;
+        private int outW;
+        private int outH;
+
+        DualIconView(Context ctx) {
+            super(ctx);
+        }
+
+        boolean bind(Context ctx, Icon icon1, Icon icon2, int iconSize, int iconRadius, boolean compact) {
+            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            if (cachedBmp != null
+                    && lastSize == iconSize
+                    && lastRadius == iconRadius
+                    && lastCompact == compact
+                    && lastRtl == rtl
+                    && sameIcon(lastIcon1, icon1)
+                    && sameIcon(lastIcon2, icon2)) {
+                return false;
+            }
+            lastIcon1 = icon1;
+            lastIcon2 = icon2;
+            lastSize = iconSize;
+            lastRadius = iconRadius;
+            lastCompact = compact;
+            lastRtl = rtl;
+
+            int stride = Math.max(8, Math.round(iconSize * (compact ? 0.65f : 0.72f)));
+            int w = iconSize + stride;
+            int h = iconSize;
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+
+            float frontLeft = rtl ? stride : 0f;
+            float backLeft = rtl ? 0f : stride;
+            float r = Math.min(iconRadius, iconSize / 2f);
+            float cutout = Math.max(2f, iconSize * 0.08f);
+            float strokeW = Math.max(1.5f, iconSize * 0.03f);
+
+            Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(strokeW);
+            strokePaint.setColor(Color.argb(46, 255, 255, 255));
+
+            // 1. 先绘制后层图标（第 2 条通知/应用）
+            drawRoundedIcon(c, ctx, icon2, backLeft, 0f, iconSize, r, strokePaint, strokeW);
+
+            // 2. 用透明挖空在前层图标外圈裁出 1.5dp 缝隙，清晰区分两枚图标重叠边界
+            Paint clearPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            clearPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
+            RectF cutRect = new RectF(
+                    frontLeft - cutout, -cutout,
+                    frontLeft + iconSize + cutout, iconSize + cutout);
+            c.drawRoundRect(cutRect, r + cutout * 0.6f, r + cutout * 0.6f, clearPaint);
+
+            // 3. 再绘制前层图标（最新通知）
+            drawRoundedIcon(c, ctx, icon1, frontLeft, 0f, iconSize, r, strokePaint, strokeW);
+
+            cachedBmp = out;
+            boolean sizeChanged = (outW != w || outH != h);
+            outW = w;
+            outH = h;
+            if (sizeChanged) {
+                requestLayout();
+            }
+            invalidate();
+            return true;
+        }
+
+        private static void drawRoundedIcon(
+                Canvas c, Context ctx, Icon icon, float left, float top,
+                int size, float radius, Paint strokePaint, float strokeW) {
+            RectF rect = new RectF(left, top, left + size, top + size);
+            int save = c.save();
+            Path clip = new Path();
+            clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
+            c.clipPath(clip);
+
+            boolean drew = false;
+            if (icon != null) {
+                try {
+                    Drawable d = icon.loadDrawable(ctx);
+                    if (d != null) {
+                        int iw = d.getIntrinsicWidth();
+                        int ih = d.getIntrinsicHeight();
+                        if (iw > 0 && ih > 0 && iw != ih) {
+                            float scale = Math.max((float) size / iw, (float) size / ih);
+                            int dw = Math.round(iw * scale);
+                            int dh = Math.round(ih * scale);
+                            int dx = Math.round(left + (size - dw) * 0.5f);
+                            int dy = Math.round(top + (size - dh) * 0.5f);
+                            d.setBounds(dx, dy, dx + dw, dy + dh);
+                        } else {
+                            d.setBounds(Math.round(left), Math.round(top),
+                                    Math.round(left) + size, Math.round(top) + size);
+                        }
+                        d.draw(c);
+                        drew = true;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!drew) {
+                Paint fallback = new Paint(Paint.ANTI_ALIAS_FLAG);
+                fallback.setColor(Color.argb(90, 255, 255, 255));
+                c.drawRect(rect, fallback);
+            }
+            c.restoreToCount(save);
+
+            float half = strokeW * 0.5f;
+            RectF sr = new RectF(rect.left + half, rect.top + half, rect.right - half, rect.bottom - half);
+            c.drawRoundRect(sr, Math.max(0f, radius - half), Math.max(0f, radius - half), strokePaint);
+        }
+
+        private static boolean sameIcon(Icon a, Icon b) {
+            if (a == b) return true;
+            if (a == null || b == null) return false;
+            try {
+                if (a.getType() == b.getType()
+                        && (a.getType() == Icon.TYPE_BITMAP || a.getType() == Icon.TYPE_ADAPTIVE_BITMAP)) {
+                    Bitmap ba = getIconBitmap(a);
+                    Bitmap bb = getIconBitmap(b);
+                    if (ba != null && bb != null) return ba.sameAs(bb);
+                }
+            } catch (Throwable ignored) {
+            }
+            return false;
+        }
+
+        private static volatile Method mIconGetBitmap;
+        private static volatile boolean iconGetBitmapResolved;
+
+        private static Bitmap getIconBitmap(Icon icon) {
+            try {
+                if (!iconGetBitmapResolved) {
+                    iconGetBitmapResolved = true;
+                    mIconGetBitmap = findMethod(Icon.class, "getBitmap");
+                }
+                Method m = mIconGetBitmap;
+                if (m == null) return null;
+                Object o = m.invoke(icon);
+                return o instanceof Bitmap ? (Bitmap) o : null;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+
+        boolean isEmpty() {
+            Bitmap b = cachedBmp;
+            return b == null || b.isRecycled() || outW <= 0 || outH <= 0;
+        }
+
+        void clear() {
+            cachedBmp = null;
+            lastIcon1 = null;
+            lastIcon2 = null;
+            lastSize = -1;
+            outW = 0;
+            outH = 0;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            setMeasuredDimension(
+                    resolveSize(outW, widthMeasureSpec),
+                    resolveSize(outH, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            Bitmap b = cachedBmp;
+            if (b != null && !b.isRecycled()) {
+                canvas.drawBitmap(b, 0f, 0f, bmpPaint);
+            }
         }
     }
 
@@ -1346,9 +2467,6 @@ final class IslandNotice {
         Context ctx = capsuleContentView.getContext();
         String id = String.valueOf(ref.mBeanGetId.invoke(bean));
         String pkg = "";
-        String appName = "";
-        String title = "";
-        String body = "";
         long whenMs = 0L;
 
         if (ref.mBeanGetSourcePkg != null) {
@@ -1360,36 +2478,18 @@ final class IslandNotice {
             if (ts instanceof Long) whenMs = (Long) ts;
         }
 
-        // 解析跨进程 JSON 详情
-        if (ref.mBeanGetBusinessFeature != null) {
-            Object raw = ref.mBeanGetBusinessFeature.invoke(bean);
-            if (raw instanceof String && !((String) raw).isEmpty()) {
-                try {
-                    JSONObject obj = new JSONObject((String) raw);
-                    appName = obj.optString("app", "");
-                    title = obj.optString("title", "");
-                    body = obj.optString("body", "");
-                    long w = obj.optLong("when", 0L);
-                    if (w > 0L) whenMs = w;
-                    String p = obj.optString("pkg", "");
-                    if (!p.isEmpty()) pkg = p;
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-
-        if (title.isEmpty() && body.isEmpty() && ref.mBeanGetRightContent != null) {
-            Object rc = ref.mBeanGetRightContent.invoke(bean);
-            if (rc != null) title = rc.toString();
-        }
-        if (appName.isEmpty()) {
-            appName = resolveAppLabel(ctx, pkg);
-        }
-
+        GroupPayload payload = parseGroupPayload(bean);
         Icon leftIcon = null;
         Object iconObj = ref.mBeanGetLeftIcon.invoke(bean);
         if (iconObj instanceof Icon) {
             leftIcon = (Icon) iconObj;
+        }
+        Icon rightIcon = null;
+        if (ref.mBeanGetRightIcon != null) {
+            Object rIconObj = ref.mBeanGetRightIcon.invoke(bean);
+            if (rIconObj instanceof Icon) {
+                rightIcon = (Icon) rIconObj;
+            }
         }
 
         PendingIntent clickPi = null;
@@ -1397,11 +2497,236 @@ final class IslandNotice {
         if (piObj instanceof PendingIntent) {
             clickPi = (PendingIntent) piObj;
         }
+        PendingIntent secondPi = null;
+        if (ref.mBeanGetRightButtonPi != null) {
+            Object pi2 = ref.mBeanGetRightButtonPi.invoke(bean);
+            if (pi2 instanceof PendingIntent) {
+                secondPi = (PendingIntent) pi2;
+            }
+        }
 
-        View card = buildBigCardView(ctx, leftIcon, appName, title, body, whenMs, clickPi);
+        View card;
+        int count = payload != null ? payload.count : 1;
+        if (payload != null && payload.count >= 2 && !payload.items.isEmpty()) {
+            card = buildMultiBigCardView(ctx, payload, leftIcon, rightIcon, clickPi, secondPi);
+        } else {
+            String appName = payload != null ? payload.appName : "";
+            String title = payload != null ? payload.title : "";
+            String body = payload != null ? payload.body : "";
+            if (payload != null && payload.whenMs > 0L) whenMs = payload.whenMs;
+            if (payload != null && !payload.pkg.isEmpty()) pkg = payload.pkg;
+
+            if (title.isEmpty() && body.isEmpty() && ref.mBeanGetRightContent != null) {
+                Object rc = ref.mBeanGetRightContent.invoke(bean);
+                if (rc != null) title = rc.toString();
+            }
+            if (appName.isEmpty()) {
+                appName = resolveAppLabel(ctx, pkg);
+            }
+            card = buildBigCardView(ctx, leftIcon, appName, title, body, whenMs, clickPi);
+        }
+
         ref.mCapsuleSetContentView.invoke(capsuleContentView, card);
-        Log.i(TAG, "[IslandNotice] renderBigCard id=" + id + " pkg=" + pkg
-                + " hasTitle=" + !title.isEmpty() + " hasBody=" + !body.isEmpty());
+        Log.i(TAG, "[IslandNotice] renderBigCard id=" + id + " count=" + count + " pkg=" + pkg);
+    }
+
+    /**
+     * 多条合并通知展开大卡：展示最新 3~4 条通知列表（应用图标、标题、时间、应用名/正文摘要），
+     * 每条支持独立点击跳转对应通知/应用，全透明底托无缝透出液态玻璃 / 原版黑底。
+     */
+    private static View buildMultiBigCardView(
+            Context ctx,
+            GroupPayload payload,
+            Icon primaryIcon,
+            Icon secondaryIcon,
+            PendingIntent primaryPi,
+            PendingIntent secondaryPi) {
+        float density = ctx.getResources().getDisplayMetrics().density;
+        int padH = Math.round(16f * density);
+        int padTop = Math.round(12f * density);
+        int padBottom = Math.round(12f * density);
+        int rowIconSize = Math.round(34f * density);
+        int rowIconRadius = Math.round(8.5f * density);
+        int rowIconGap = Math.round(11f * density);
+
+        LinearLayout root = new LinearLayout(ctx);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.TRANSPARENT);
+        root.setPadding(padH, padTop, padH, padBottom);
+        root.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 顶部摘要栏：总条数 + 超出展示数时的 "+N" 提示
+        LinearLayout header = new LinearLayout(ctx);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.bottomMargin = Math.round(8f * density);
+        root.addView(header, hlp);
+
+        boolean zh = "zh".equalsIgnoreCase(Locale.getDefault().getLanguage());
+        TextView tvHeader = new TextView(ctx);
+        tvHeader.setText(zh ? (payload.count + " 条通知") : (payload.count + " notifications"));
+        tvHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvHeader.setTextColor(Color.argb(175, 255, 255, 255));
+        tvHeader.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvHeader.setSingleLine(true);
+        header.addView(tvHeader, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int hiddenMore = payload.count - payload.items.size();
+        if (hiddenMore > 0) {
+            TextView tvMore = new TextView(ctx);
+            tvMore.setText(zh ? ("还有 " + hiddenMore + " 条") : ("+" + hiddenMore + " more"));
+            tvMore.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            tvMore.setTextColor(Color.argb(145, 255, 255, 255));
+            tvMore.setSingleLine(true);
+            header.addView(tvMore, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        // 通知列表项（最多 4 条，最新置顶）
+        for (int i = 0; i < payload.items.size(); i++) {
+            CardItem item = payload.items.get(i);
+            if (i > 0) {
+                View divider = new View(ctx);
+                divider.setBackgroundColor(Color.argb(42, 160, 160, 160));
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Math.round(0.6f * density)));
+                dlp.setMarginStart(rowIconSize + rowIconGap);
+                root.addView(divider, dlp);
+            }
+
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundColor(Color.TRANSPARENT);
+            row.setPadding(0, Math.round(7f * density), 0, Math.round(7f * density));
+            row.setClickable(true);
+            row.setFocusable(true);
+            root.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            Icon rowIcon;
+            if (i == 0 && primaryIcon != null) {
+                rowIcon = primaryIcon;
+            } else if (i == payload.icon2Idx && secondaryIcon != null) {
+                rowIcon = secondaryIcon;
+            } else {
+                rowIcon = loadAppIconCached(ctx, item.pkg);
+                if (rowIcon == null) rowIcon = primaryIcon;
+            }
+
+            if (rowIcon != null) {
+                ImageView iv = new ImageView(ctx);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setImageIcon(rowIcon);
+                iv.setClipToOutline(true);
+                iv.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View view, Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), rowIconRadius);
+                    }
+                });
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(rowIconSize, rowIconSize);
+                ilp.setMarginEnd(rowIconGap);
+                row.addView(iv, ilp);
+            }
+
+            LinearLayout col = new LinearLayout(ctx);
+            col.setOrientation(LinearLayout.VERTICAL);
+            row.addView(col, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            String appLabel = item.appName.isEmpty() ? resolveAppLabel(ctx, item.pkg) : item.appName;
+            String headTitle = !item.title.isEmpty() ? item.title : appLabel;
+            String bodySingle = cleanSingleLine(item.body);
+            String subLine;
+            if (!item.title.isEmpty() && !bodySingle.isEmpty()) {
+                boolean showAppPrefix = !appLabel.isEmpty()
+                        && !appLabel.equals(item.title)
+                        && !appLabel.equals(item.pkg);
+                subLine = showAppPrefix ? (appLabel + " · " + bodySingle) : bodySingle;
+            } else if (!bodySingle.isEmpty()) {
+                subLine = bodySingle;
+            } else {
+                subLine = appLabel.equals(headTitle) ? "" : appLabel;
+            }
+
+            LinearLayout topLine = new LinearLayout(ctx);
+            topLine.setOrientation(LinearLayout.HORIZONTAL);
+            topLine.setGravity(Gravity.CENTER_VERTICAL);
+            col.addView(topLine, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView tvTitle = new TextView(ctx);
+            tvTitle.setText(headTitle);
+            tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            tvTitle.setTextColor(Color.WHITE);
+            tvTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            tvTitle.setSingleLine(true);
+            tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+            topLine.addView(tvTitle, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            String timeStr = formatTime(item.whenMs);
+            if (!timeStr.isEmpty()) {
+                TextView tvTime = new TextView(ctx);
+                tvTime.setText(timeStr);
+                tvTime.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                tvTime.setTextColor(Color.argb(145, 255, 255, 255));
+                tvTime.setSingleLine(true);
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                tlp.setMarginStart(Math.round(8f * density));
+                topLine.addView(tvTime, tlp);
+            }
+
+            if (!subLine.isEmpty()) {
+                TextView tvSub = new TextView(ctx);
+                tvSub.setText(subLine);
+                tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+                tvSub.setTextColor(Color.argb(215, 255, 255, 255));
+                tvSub.setMaxLines(i == 0 ? 2 : 1);
+                tvSub.setEllipsize(TextUtils.TruncateAt.END);
+                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                slp.topMargin = Math.round(1.5f * density);
+                col.addView(tvSub, slp);
+            }
+
+            final int idx = i;
+            final String rowPkg = item.pkg;
+            row.setOnClickListener(v -> {
+                PendingIntent target;
+                if (idx == 0) {
+                    target = primaryPi != null ? primaryPi : buildLaunchPendingIntent(v.getContext(), rowPkg);
+                } else if (idx == 1 && secondaryPi != null) {
+                    target = secondaryPi;
+                } else {
+                    target = buildLaunchPendingIntent(v.getContext(), rowPkg);
+                    if (target == null) target = primaryPi;
+                }
+                onBigCardClicked(v.getContext(), target);
+            });
+        }
+
+        return root;
+    }
+
+    private static PendingIntent buildLaunchPendingIntent(Context ctx, String pkg) {
+        if (ctx == null || pkg == null || pkg.isEmpty()) return null;
+        try {
+            Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch == null) return null;
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+            return PendingIntent.getActivity(ctx, (GROUP_ISLAND_ID + ":" + pkg).hashCode(), launch, flags);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /**

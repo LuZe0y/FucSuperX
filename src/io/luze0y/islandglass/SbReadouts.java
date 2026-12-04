@@ -28,8 +28,9 @@ final class SbReadouts {
     }
 
     /**
-     * 配置读数几何。compact 为 true（原子岛挤压隐藏了部分次要项）时保持紧凑字号档位，
-     * 避免隐藏温度或网速后剩余时间/网速反而放大变宽、导致无法装入可用空间。
+     * 配置读数几何。compact 为 true（原子岛挤压档位）时收敛字号档位：
+     * - 无右侧时间时，小字收敛至 0.21H（单窄胶囊含原生计时器下可稳定保留「网速 + 温度」）；
+     * - 仅保留右侧时间时，时间字号收敛至 0.45H，避免隐藏温度或网速后反而放大变宽。
      */
     void configure(float height, float scale, boolean clock, boolean speed, boolean temp, boolean compact) {
         this.height = height;
@@ -37,13 +38,14 @@ final class SbReadouts {
         showSpeed = speed;
         showTemp = temp;
         boolean both = speed && temp;
-        boolean compactSmall = compact || hasSmallText();
-        boolean compactPair = compact || both;
-        clockPaint.setTextSize(height * (compactSmall ? 0.5f : 0.6f) * scale);
-        smallPaint.setTextSize(height * (clock ? 0.23f : compactPair ? 0.27f : 0.32f) * scale);
+        boolean hasSmall = hasSmallText();
+        float clockK = hasSmall ? 0.5f : (compact ? 0.45f : 0.6f);
+        float smallK = clock ? 0.23f : (compact ? 0.21f : (both ? 0.27f : 0.32f));
+        clockPaint.setTextSize(height * clockK * scale);
+        smallPaint.setTextSize(height * smallK * scale);
         clockHeight = capHeight(clockPaint);
         smallHeight = capHeight(smallPaint);
-        float maxStack = height * (clock ? (compactSmall ? 0.74f : 0.62f) : compactPair ? 0.7f : 0.42f);
+        float maxStack = height * (clock ? (hasSmall ? 0.74f : 0.62f) : (both ? 0.7f : 0.42f));
         float stack = stackHeight();
         if (stack > maxStack) {
             float fit = maxStack / stack;

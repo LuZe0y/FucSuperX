@@ -99,6 +99,7 @@ final class SbCapsule {
     private static final String PSBV = "com.android.systemui.statusbar.phone.PhoneStatusBarView";
     private static final String KEYGUARD_BAR = "com.vivo.systemui.statusbar.phone.VivoKeyguardStatusBarView";
     private static final String SIC = "com.android.systemui.statusbar.phone.StatusIconContainer";
+    private static final String NOTI_ICONS = "com.vivo.systemui.statusbar.phone.VivoNotificationIconContainer";
     private static final String BATTERY = "com.vivo.systemui.battery.VivoBatteryMeterView";
     private static final String CLOCK = "com.android.systemui.statusbar.policy.Clock";
     private static final String DARK = "com.android.systemui.plugins.DarkIconDispatcher";
@@ -131,12 +132,13 @@ final class SbCapsule {
     private int fg = Color.WHITE;
     private float dark;
 
-    /** 原子岛挤压渐进隐藏档位：0 全显 → 1 隐藏电池温度 → 2 隐藏温度与网速 → 3 仅保留固定大小电池圆环。 */
-    private static final int TIER_FULL = 0, TIER_NO_TEMP = 1, TIER_NO_SPEED = 2, TIER_RING_ONLY = 3;
+    /** 原子岛挤压档位索引：0 全显；其余按当前开关动态构建候选组合表，末档为仅保留固定大小电池圆环。 */
+    private static final int TIER_FULL = 0;
+    private static final int MAX_TIERS = 6;
     /** 原子岛与右侧状态栏内容之间的最小安全间距（dp）。 */
     private static final float ISLAND_GAP_DP = 4f;
-    /** 空间恢复时的宽度回滞（dp）与时间防抖（ms），避免原子岛动画回弹导致闪烁。 */
-    private static final float RECOVER_HYST_DP = 6f;
+    /** 空间恢复时的宽度回滞（dp）与时间防抖（ms），避免原子岛动画回弹导致闪烁，同时确保窄胶囊回退可恢复网速+温度。 */
+    private static final float RECOVER_HYST_DP = 2.5f;
     private static final long RECOVER_DELAY_MS = 180L;
     private static final int ICON_STATE_HIDDEN = 2;
 
@@ -145,7 +147,8 @@ final class SbCapsule {
     private Method mIconVisible, mSlot;
     private Method mGetTint, mInAreas;
     private WeakReference<View> wPsbv = new WeakReference<>(null), wBattery = new WeakReference<>(null),
-            wClock = new WeakReference<>(null), wEndSide = new WeakReference<>(null);
+            wClock = new WeakReference<>(null), wEndSide = new WeakReference<>(null),
+            wNotiIcons = new WeakReference<>(null);
     private WeakReference<ViewGroup> wSys = new WeakReference<>(null), wIcons = new WeakReference<>(null);
     private WeakReference<Cap> wCap = new WeakReference<>(null);
     private WeakReference<Bg> wBg = new WeakReference<>(null);
@@ -300,6 +303,29 @@ final class SbCapsule {
             Log.w(TAG, "sb capsule: island listener hooks unavailable", t);
         }
 
+        // 左侧通知图标避让同步：原子岛胶囊向左伸展（avoidTx < 0）时，直板机原生 NotificationIconContainer
+        // 仅按居中对称宽度 mAtomIslandWidth 计算左缘，未叠加 avoidTx；此处按有效对称宽 w - 2*tx 修正左缘避让。
+        try {
+            Class<?> notiCls = cl.loadClass(NOTI_ICONS);
+            Method notiWidth = findMethod(notiCls, "onIslandWidthChangedListener", float.class, float.class, String.class);
+            if (notiWidth != null) {
+                module.hook(notiWidth).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object self = chain.getThisObject();
+                    if (on && self == wNotiIcons.get()
+                            && chain.getArg(0) instanceof Float && chain.getArg(1) instanceof Float) {
+                        float w = (Float) chain.getArg(0);
+                        float tx = (Float) chain.getArg(1);
+                        if (w > 0.5f && tx < -1f && ((View) self).getLayoutDirection() != View.LAYOUT_DIRECTION_RTL) {
+                            return chain.proceed(new Object[]{w - 2f * tx, tx, chain.getArg(2)});
+                        }
+                    }
+                    return chain.proceed();
+                });
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "sb capsule: left notification island hook unavailable", t);
+        }
+
         // 优先级 1：原子岛挤压时先让步隐藏 statusIcons 中的次要原生图标（早于温度/网速/时间）
         try {
             Method calcTrans = findMethod(sic, "calculateIconTranslations");
@@ -450,6 +476,8 @@ final class SbCapsule {
         View clock = idClock == 0 ? null : psbv.findViewById(idClock);
         int idEnd = res.getIdentifier("status_bar_end_side_container", "id", SYSUI);
         View endSide = idEnd == 0 ? null : psbv.findViewById(idEnd);
+        int idNoti = res.getIdentifier("notificationIcons", "id", SYSUI);
+        View notiIcons = idNoti == 0 ? null : psbv.findViewById(idNoti);
         clockWant = clock != null ? clock.getVisibility() : View.VISIBLE;
         wPsbv = new WeakReference<>(psbv);
         wSys = new WeakReference<>(ll);
@@ -457,6 +485,7 @@ final class SbCapsule {
         wBattery = new WeakReference<>(bat);
         wClock = new WeakReference<>(clock);
         wEndSide = new WeakReference<>(endSide);
+        wNotiIcons = new WeakReference<>(notiIcons);
         wCap = new WeakReference<>(cap);
         wBg = new WeakReference<>(bg);
         sBg = new WeakReference<>(bg);
@@ -1196,7 +1225,12 @@ final class SbCapsule {
         private float H, padL, ringPadL, ringPadR, Lw, Rw;
         private float readoutBaseline = Float.NaN;
         float visW;            // 实际宽度 = Rw + Lw
-        private final float[] tierW = new float[4];
+        private final boolean[] tierClock = new boolean[MAX_TIERS];
+        private final boolean[] tierSpeed = new boolean[MAX_TIERS];
+        private final boolean[] tierTemp = new boolean[MAX_TIERS];
+        private final boolean[] tierCompact = new boolean[MAX_TIERS];
+        private final float[] tierW = new float[MAX_TIERS];
+        private int tierCount = 1;
         private int capSqueezeTier = TIER_FULL;
         private int tierH = -1;
         private float tierDensity = -1f;
@@ -1208,12 +1242,15 @@ final class SbCapsule {
         }
 
         boolean isSingleLineSmallReadout() {
-            return !keyguard && !hideClock && capSqueezeTier == TIER_FULL && (showSpeed != showTemp);
+            if (keyguard || tierCount <= 0) return false;
+            int t = Math.max(0, Math.min(capSqueezeTier, tierCount - 1));
+            return !tierClock[t] && (tierSpeed[t] != tierTemp[t]);
         }
 
         void setSqueezeTier(int tier, boolean relayout) {
-            if (capSqueezeTier == tier) return;
-            capSqueezeTier = tier;
+            int clamped = Math.max(0, Math.min(tier, Math.max(0, tierCount - 1)));
+            if (capSqueezeTier == clamped) return;
+            capSqueezeTier = clamped;
             if (relayout) {
                 requestLayout();
                 invalidate();
@@ -1230,37 +1267,74 @@ final class SbCapsule {
             glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
             float glyphW = glyph.width();
             float rPadR = h * 0.12f;
-            for (int t = TIER_FULL; t <= TIER_RING_ONLY; t++) {
-                tierW[t] = measureTierWidth(h, glyphW, rPadR, t);
+            tierCount = 0;
+            // 档 0：用户完整配置（原字号与标准边距）
+            addTier(hideClock, showSpeed, showTemp, false, h, glyphW, rPadR, true);
+            if (hideClock) {
+                if (showSpeed && showTemp) addTier(true, true, false, true, h, glyphW, rPadR, false);
+                addTier(true, false, false, true, h, glyphW, rPadR, false);
+                if (showSpeed && showTemp) addTier(false, true, true, true, h, glyphW, rPadR, false);
+                else if (showSpeed) addTier(false, true, false, true, h, glyphW, rPadR, false);
+                if (showTemp) addTier(false, false, true, true, h, glyphW, rPadR, false);
+            } else {
+                if (showSpeed && showTemp) addTier(false, true, true, true, h, glyphW, rPadR, false);
+                else if (showSpeed) addTier(false, true, false, true, h, glyphW, rPadR, false);
+                if (showTemp) addTier(false, false, true, true, h, glyphW, rPadR, false);
+            }
+            // 末档：纯电池圆环（永不缩放，始终兜底）
+            addTier(false, false, false, true, h, glyphW, rPadR, false);
+            if (capSqueezeTier >= tierCount) {
+                capSqueezeTier = tierCount - 1;
+                squeezeTier = capSqueezeTier;
             }
             applyReadoutsForTier(h, capSqueezeTier);
         }
 
-        private float measureTierWidth(int h, float glyphW, float rPadR, int tier) {
-            applyReadoutsForTier(h, tier);
+        private void addTier(boolean c, boolean s, boolean tp, boolean compact,
+                             int h, float glyphW, float rPadR, boolean force) {
+            if (tierCount >= MAX_TIERS) return;
+            if (!force && tierCount > 0) {
+                int prev = tierCount - 1;
+                if (tierClock[prev] == c && tierSpeed[prev] == s && tierTemp[prev] == tp
+                        && tierCompact[prev] == compact) {
+                    return;
+                }
+            }
+            readouts.configure(h, textK, c, s, tp, compact);
             boolean empty = readouts.width() <= 0f;
-            float pL = empty ? 0f : h * 0.1f;
-            float rPadL = empty ? (tier > TIER_FULL ? 0f : h * 0.1f) : 0f;
-            float lw = empty ? 0f : pL + readouts.width() + h * 0.06f;
+            float pL = empty ? 0f : (compact ? h * 0.03f : h * 0.1f);
+            float gapR = compact ? h * 0.03f : h * 0.06f;
+            float rPadL = empty ? (tierCount > TIER_FULL ? 0f : h * 0.1f) : 0f;
+            float lw = empty ? 0f : pL + readouts.width() + gapR;
             float rw = rPadL + glyphW + rPadR;
-            return lw + rw;
+            float w = lw + rw;
+            if (!force && tierCount > 0 && w >= tierW[tierCount - 1] - 0.5f) {
+                return; // 未能有效缩窄，跳过无效中间档位
+            }
+            int idx = tierCount++;
+            tierClock[idx] = c;
+            tierSpeed[idx] = s;
+            tierTemp[idx] = tp;
+            tierCompact[idx] = compact;
+            tierW[idx] = w;
         }
 
         private void applyReadoutsForTier(int h, int tier) {
-            boolean c = hideClock && tier < TIER_RING_ONLY;
-            boolean s = showSpeed && tier < TIER_NO_SPEED;
-            boolean tp = showTemp && tier < TIER_NO_TEMP;
-            boolean hidSomething = (showTemp && !tp) || (showSpeed && !s) || (hideClock && !c);
-            readouts.configure(h, textK, c, s, tp, hidSomething);
+            if (tierCount <= 0) {
+                readouts.configure(h, textK, hideClock, showSpeed, showTemp, false);
+                return;
+            }
+            int t = Math.max(0, Math.min(tier, tierCount - 1));
+            readouts.configure(h, textK, tierClock[t], tierSpeed[t], tierTemp[t], tierCompact[t]);
         }
 
-        /** 返回能完整装入 availW 的最低隐藏档位（0..3）；连时钟+圆环都放不下时返回 TIER_RING_ONLY。 */
+        /** 返回能完整装入 availW 的最丰富档位索引（0..tierCount-1）；空间极窄时返回末档（纯圆环）。 */
         int pickTier(float availW) {
-            if (keyguard) return TIER_FULL;
-            for (int t = TIER_FULL; t < TIER_RING_ONLY; t++) {
+            if (keyguard || tierCount <= 1) return TIER_FULL;
+            for (int t = TIER_FULL; t < tierCount - 1; t++) {
                 if (tierW[t] <= availW + 0.5f) return t;
             }
-            return TIER_RING_ONLY;
+            return tierCount - 1;
         }
 
         // 网速采样
@@ -1714,17 +1788,21 @@ final class SbCapsule {
 
         private void geom(int h, int tier) {
             H = h;
+            boolean compact = false;
             if (!keyguard) {
                 ensureTierWidths(h);
-                applyReadoutsForTier(h, tier);
+                int t = Math.max(0, Math.min(tier, Math.max(0, tierCount - 1)));
+                compact = tierCount > 0 && tierCompact[t];
+                applyReadoutsForTier(h, t);
             } else {
                 glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
             }
             boolean empty = keyguard || readouts.width() <= 0f;
-            padL = empty ? 0f : H * 0.1f;
+            padL = empty ? 0f : (compact ? H * 0.03f : H * 0.1f);
+            float gapR = compact ? H * 0.03f : H * 0.06f;
             ringPadL = empty ? (!keyguard && tier > TIER_FULL ? 0f : H * 0.1f) : 0f;
             ringPadR = H * 0.12f;
-            Lw = empty ? 0f : padL + readouts.width() + H * 0.06f;
+            Lw = empty ? 0f : padL + readouts.width() + gapR;
             Rw = ringPadL + glyph.width() + ringPadR;
         }
 
