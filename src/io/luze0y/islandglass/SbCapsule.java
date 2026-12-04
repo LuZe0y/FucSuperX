@@ -336,6 +336,7 @@ final class SbCapsule {
     // ---------------- 挂载与原生图标 ----------------
 
     private void attach(View psbv) {
+        if (wPsbv.get() == psbv) return;
         Resources res = psbv.getResources();
         int idSys = res.getIdentifier("system_icons", "id", SYSUI);
         int idIcons = res.getIdentifier("statusIcons", "id", SYSUI);
@@ -366,11 +367,15 @@ final class SbCapsule {
                 ViewGroup.LayoutParams.MATCH_PARENT, px(psbv, hDp), android.view.Gravity.TOP);
         ((ViewGroup) psbv).addView(bg, 0, lp);
 
+        added.clear();
+        hidBattery = false;
+        View clock = idClock == 0 ? null : psbv.findViewById(idClock);
+        clockWant = clock != null ? clock.getVisibility() : View.VISIBLE;
         wPsbv = new WeakReference<>(psbv);
         wSys = new WeakReference<>(ll);
         wIcons = new WeakReference<>((ViewGroup) icons);
         wBattery = new WeakReference<>(bat);
-        wClock = new WeakReference<>(idClock == 0 ? null : psbv.findViewById(idClock));
+        wClock = new WeakReference<>(clock);
         wCap = new WeakReference<>(cap);
         wBg = new WeakReference<>(bg);
         sBg = new WeakReference<>(bg);
@@ -504,19 +509,18 @@ final class SbCapsule {
                 changed = true;
             }
         }
-        View[] vs = {wCap.get(), wBg.get()};
-        int[] hs = {contentPx(), h}; // 内容高度固定，玻璃高度可调
-        for (int i = 0; i < vs.length; i++) {
-            View v = vs[i];
-            if (v == null) continue;
-            ViewGroup.LayoutParams lp = v.getLayoutParams();
-            if (lp != null && lp.height != hs[i]) {
-                lp.height = hs[i];
-                v.setLayoutParams(lp);
-                changed = true;
-            }
-        }
+        changed |= syncViewHeight(wCap.get(), contentPx()); // 内容高度固定，玻璃高度可调
+        changed |= syncViewHeight(bg, h);
         return changed;
+    }
+
+    private static boolean syncViewHeight(View v, int height) {
+        if (v == null) return false;
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp == null || lp.height == height) return false;
+        lp.height = height;
+        v.setLayoutParams(lp);
+        return true;
     }
 
     private void syncBattery() {
@@ -656,6 +660,7 @@ final class SbCapsule {
     /** 垫在整个状态栏下面的玻璃长胶囊（横向铺满屏幕，左右各留 6dp，竖直中心对齐原子岛）。 */
     private final class Bg extends View {
         private final RectF region = new RectF();
+        private final RectF tmpRegion = new RectF();
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private boolean material, applied;
         private float lastAlpha = -1f;
@@ -703,6 +708,7 @@ final class SbCapsule {
                 }
                 applied = false;
                 material = false;
+                invalidate();
                 return;
             }
             if (applied && !force) return;
@@ -716,7 +722,8 @@ final class SbCapsule {
             applied = true;
             if (material) {
                 Display d = getDisplay();
-                tryInvoke(mFps, d == null ? 120 : Math.max(30, Math.min(144, Math.round(d.getMode().getRefreshRate()))));
+                Display.Mode mode = d == null ? null : d.getMode();
+                tryInvoke(mFps, mode == null ? 120 : Math.max(30, Math.min(144, Math.round(mode.getRefreshRate()))));
                 tryInvoke(mGlass, refr, refrR);
                 tryInvoke(mLight, -1, light, 0f, -1f, -1f, Math.round(lightW), 0.8f);
                 tryInvoke(mCustom13, blur, sat, lt ? TONE_LIGHT : TONE_DARK, tint, 0,
@@ -776,11 +783,11 @@ final class SbCapsule {
             float push = isl == -Float.MAX_VALUE ? 0f : Math.max(0f, isl - capL0 - cap.contentLeft());
             if (Math.abs(cap.getTranslationX() - push) > 0.5f) cap.setTranslationX(push);
             float m = px(this, 6);
-            RectF n = new RectF(m, 0, Math.max(m, getWidth() - m), getHeight());
+            tmpRegion.set(m, 0, Math.max(m, getWidth() - m), getHeight());
             float a = effAlpha(sys, cap);
-            if (!n.equals(region) || Math.abs(a - lastAlpha) > 0.004f) diag(n, a, sys, cap);
-            if (!n.equals(region)) {
-                region.set(n);
+            if (!tmpRegion.equals(region) || Math.abs(a - lastAlpha) > 0.004f) diag(tmpRegion, a, sys, cap);
+            if (!tmpRegion.equals(region)) {
+                region.set(tmpRegion);
                 pushRegion();
                 invalidate();
             }
@@ -893,6 +900,10 @@ final class SbCapsule {
         private final Runnable tick = new Runnable() {
             @Override
             public void run() {
+                if (!on || !showSpeed) {
+                    lastBytes = -1;
+                    return;
+                }
                 sampleSpeed();
                 if (isAttachedToWindow()) postDelayed(this, 1000);
             }
@@ -943,6 +954,7 @@ final class SbCapsule {
 
             @Override
             public void onLost(Network n) {
+                if (defNet != null && !defNet.equals(n)) return;
                 defNet = null;
                 onCaps(null);
                 updateWifi2();
@@ -1070,7 +1082,12 @@ final class SbCapsule {
                 Intent sticky = Build.VERSION.SDK_INT >= 33
                         ? c.registerReceiver(rx, f, null, MAIN, Context.RECEIVER_EXPORTED)
                         : c.registerReceiver(rx, f, null, MAIN);
-                if (sticky != null) onBattery(sticky);
+                if (sticky != null && Intent.ACTION_BATTERY_CHANGED.equals(sticky.getAction())) {
+                    onBattery(sticky);
+                } else {
+                    Intent bat = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                    if (bat != null) onBattery(bat);
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "sb capsule receiver failed", t);
             }
@@ -1096,7 +1113,7 @@ final class SbCapsule {
                 updateTime();
                 lastBytes = -1;
                 removeCallbacks(tick);
-                post(tick);
+                if (on && showSpeed) post(tick);
             }
         }
 
@@ -1116,6 +1133,7 @@ final class SbCapsule {
                 c.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifiCb);
             } catch (Throwable ignored) {
             }
+            defNet = null;
             wifiNets.clear();
             wifi2 = -1;
             try {
@@ -1172,6 +1190,10 @@ final class SbCapsule {
 
         void reload() {
             lastBytes = -1;
+            if (!keyguard) {
+                removeCallbacks(tick);
+                if (on && showSpeed && isAttachedToWindow()) post(tick);
+            }
             updateTime();
             requestLayout();
             invalidate();
@@ -1243,9 +1265,11 @@ final class SbCapsule {
         }
 
         private void rebuildSims() {
+            if (!isAttachedToWindow()) return;
             List<Integer> ids = new ArrayList<>();
             try {
-                List<SubscriptionInfo> l = getContext().getSystemService(SubscriptionManager.class).getActiveSubscriptionInfoList();
+                SubscriptionManager sm = getContext().getSystemService(SubscriptionManager.class);
+                List<SubscriptionInfo> l = sm == null ? null : sm.getActiveSubscriptionInfoList();
                 if (l != null) {
                     List<SubscriptionInfo> s = new ArrayList<>(l);
                     s.sort((a, b) -> Integer.compare(a.getSimSlotIndex(), b.getSimSlotIndex()));
@@ -1261,14 +1285,16 @@ final class SbCapsule {
             for (Sim s : sims) unregister(s);
             sims.clear();
             TelephonyManager base = getContext().getSystemService(TelephonyManager.class);
-            for (int id : ids) {
-                try {
-                    TelephonyManager tm = base.createForSubscriptionId(id);
-                    Sim s = new Sim(id, tm);
-                    tm.registerTelephonyCallback(getContext().getMainExecutor(), s);
-                    sims.add(s);
-                } catch (Throwable t) {
-                    Log.w(TAG, "sb capsule telephony callback failed for sub " + id, t);
+            if (base != null) {
+                for (int id : ids) {
+                    try {
+                        TelephonyManager tm = base.createForSubscriptionId(id);
+                        Sim s = new Sim(id, tm);
+                        tm.registerTelephonyCallback(getContext().getMainExecutor(), s);
+                        sims.add(s);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "sb capsule telephony callback failed for sub " + id, t);
+                    }
                 }
             }
             Log.i(TAG, "sb capsule sims=" + ids + " dds=" + dds);
@@ -1289,7 +1315,12 @@ final class SbCapsule {
                 lastBytes = -1;
                 return;
             }
-            long b = TrafficStats.getTotalRxBytes() + TrafficStats.getTotalTxBytes();
+            long rx = TrafficStats.getTotalRxBytes(), tx = TrafficStats.getTotalTxBytes();
+            if (rx == TrafficStats.UNSUPPORTED || tx == TrafficStats.UNSUPPORTED) {
+                lastBytes = -1;
+                return;
+            }
+            long b = rx + tx;
             long t = SystemClock.elapsedRealtime();
             if (lastBytes >= 0 && b >= lastBytes && t > lastT) {
                 String s = fmtSpeed((b - lastBytes) * 1000.0 / (t - lastT));
@@ -1352,7 +1383,7 @@ final class SbCapsule {
             glyphData.wifiArcs = wifiArcs;
             glyphData.wifi2 = wifi2;
             glyphData.cellType = airplane ? "" : cellType();
-            glyphData.simCount = airplane ? 0 : sims.size();
+            glyphData.simCount = airplane ? 0 : Math.min(sims.size(), glyphData.signal.length);
             for (int i = 0; i < glyphData.simCount; i++) {
                 Sim sim = sims.get(i);
                 glyphData.signal[i] = sim.inService ? sim.lv : 0;

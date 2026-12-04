@@ -88,7 +88,7 @@ final class SbReadouts {
     }
 
     private void drawFitted(Canvas canvas, String text, float x, float y, float room) {
-        if (room <= 0f) return;
+        if (room <= 0f || text == null || text.isEmpty()) return;
         float original = smallPaint.getTextSize();
         float measured = smallPaint.measureText(text);
         if (measured > room) smallPaint.setTextSize(original * room / measured);

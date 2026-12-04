@@ -20,6 +20,7 @@ final class NcGlassBackdrop {
     private final Field commit;
     private final Field blurRoot;
     private final Method background;
+    private static volatile Object activeRenderer;
     private HookHandle commitHook;
     private volatile Input input;
     private long texture = Long.MIN_VALUE;
@@ -36,10 +37,21 @@ final class NcGlassBackdrop {
                 int.class, HardwareBuffer.class, int.class, float.class, boolean.class, Bitmap.class, boolean.class);
     }
 
+    static boolean hasActiveBackdrop(Object render) {
+        return render != null && activeRenderer == render;
+    }
+
     void set(Object owner, Object root, Bitmap bitmap) throws ReflectiveOperationException {
         Object render = renderer.invoke(root);
         if (render == null) return;
         Object callback = commit.get(render);
+        if (callback == null) return;
+        Input existing = input;
+        if (existing != null && existing.owner() == owner && existing.renderer() == render
+                && existing.callback() == callback && existing.bitmap() == bitmap) {
+            activeRenderer = render;
+            return;
+        }
         if (commitHook == null) {
             Method onCommit = callback.getClass().getMethod("onBlurCommit", long.class);
             commitHook = module.hook(onCommit).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -55,14 +67,21 @@ final class NcGlassBackdrop {
             });
         }
         input = new Input(owner, render, callback, bitmap, ++texture);
+        activeRenderer = render;
     }
 
     void clear(Object owner) {
-        if (input != null && input.owner() == owner) input = null;
+        Input current = input;
+        if (current != null && current.owner() == owner) {
+            input = null;
+            if (activeRenderer == current.renderer()) activeRenderer = null;
+        }
     }
 
     void stop() {
+        Input current = input;
         input = null;
+        if (current != null && activeRenderer == current.renderer()) activeRenderer = null;
         if (commitHook != null) {
             commitHook.unhook();
             commitHook = null;

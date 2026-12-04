@@ -89,9 +89,10 @@ final class Conf {
         android.os.Handler h = main;
         if (h == null) main = h = new android.os.Handler(android.os.Looper.getMainLooper());
         h.postDelayed(() -> {
-            PENDING.remove(sec);
             LAST.put(sec, android.os.SystemClock.uptimeMillis());
-            dispatch(Pack.trigger(sec));
+            PENDING.remove(sec);
+            String trig = Pack.trigger(sec);
+            if (trig != null) dispatch(trig);
         }, Math.max(1, last + WINDOW - now));
     }
 
@@ -104,6 +105,7 @@ final class Conf {
     }
 
     static String key(String prop) {
+        if (prop == null) return "";
         return prop.startsWith(PREFIX) ? prop.substring(PREFIX.length()) : prop;
     }
 

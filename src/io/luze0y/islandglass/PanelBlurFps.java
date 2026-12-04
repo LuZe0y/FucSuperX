@@ -26,6 +26,7 @@ final class PanelBlurFps {
         Method level = render.getDeclaredMethod("setGlobalRecordingFrameRateLevel", int.class);
         Method target = tracker.getType().getDeclaredMethod("calculateTargetFrameRate");
         Method reset = tracker.getType().getMethod("reset", int.class);
+        reset.setAccessible(true);
         Map<Object, Integer> fixed = Collections.synchronizedMap(new WeakHashMap<>());
 
         module.deoptimize(render.getDeclaredMethod("checkFrameRateUpdateInLevelMode"));
@@ -38,20 +39,21 @@ final class PanelBlurFps {
             View view = (View) root.get(renderer);
             if (!shade.isInstance(view)) return chain.proceed();
             Object frameTracker = tracker.get(renderer);
-            fixed.remove(frameTracker);
+            if (frameTracker != null) fixed.remove(frameTracker);
             // 两个面板完全展开时才请求 level 3，收起、锁屏等其他级别走系统策略。
             if ((int) chain.getArg(0) != 3) return chain.proceed();
-            String mode = Conf.get(KEY, SYSTEM);
+            String mode = Conf.get(KEY, SYSTEM).trim();
             if (BACKGROUND.equals(mode)) {
                 // 原生 level 0 解除后台 VSync 限速，LayerRecorder 按背景图层提交的新帧更新。
                 return chain.proceed(new Object[]{0});
             }
             Display display = view.getDisplay();
-            if (DISPLAY.equals(mode) && display != null) {
-                int fps = Math.round(display.getMode().getRefreshRate());
+            Display.Mode displayMode = display == null ? null : display.getMode();
+            if (DISPLAY.equals(mode) && displayMode != null) {
+                int fps = Math.round(displayMode.getRefreshRate());
                 // 240 是框架的不限帧值。其余档位只在目标小于当前上限时才会生效。
                 if (fps >= 240) return chain.proceed(new Object[]{0});
-                if (fps > 0) {
+                if (fps > 0 && frameTracker != null) {
                     reset.invoke(frameTracker, 240);
                     fixed.put(frameTracker, fps);
                 }

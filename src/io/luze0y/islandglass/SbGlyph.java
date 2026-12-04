@@ -16,6 +16,11 @@ final class SbGlyph {
     static final int NET_NONE = 0, NET_WIFI = 1, NET_CELL = 2;
     private static final int GREEN = 0xFF34C759, AMBER = 0xFFFFB800, RED = 0xFFFF3B30, GOLD = 0xFFFFC83D;
     private static final float CAPSULE_RATIO = 2.16f;
+    private static final float[] RING3_ANG = {34.5f, 11.5f, -11.5f, -34.5f}; // 自下而上 1→4 格
+    private static final float[] PLANE_PTS = {0.50f, 0.00f, 0.57f, 0.07f, 0.57f, 0.37f, 0.98f, 0.60f, 0.98f, 0.71f, 0.57f, 0.57f,
+            0.57f, 0.80f, 0.71f, 0.90f, 0.71f, 0.98f, 0.50f, 0.92f, 0.29f, 0.98f, 0.29f, 0.90f,
+            0.43f, 0.80f, 0.43f, 0.57f, 0.02f, 0.71f, 0.02f, 0.60f, 0.43f, 0.37f, 0.43f, 0.07f};
+    private static final float[] BOLT_PTS = {0.62f, 0f, 0.05f, 0.58f, 0.44f, 0.58f, 0.36f, 1f, 0.95f, 0.40f, 0.56f, 0.40f};
 
     enum Form { RING, CAPSULE, RECT, SIDE } // 正方形沿用 RECT 保存值，兼容旧参数包
     enum Widget { NONE, LEVEL, LEVEL_BOLT, AUTO_NET, WIFI, WIFI2, TYPE, SIGNAL, SIGNAL2, PLANE, BOLT }
@@ -46,6 +51,7 @@ final class SbGlyph {
         }
 
         private static <E extends Enum<E>> E readEnum(E fallback, String value) {
+            if (value == null) return fallback;
             try {
                 return Enum.valueOf(fallback.getDeclaringClass(), value.trim());
             } catch (IllegalArgumentException e) {
@@ -55,6 +61,7 @@ final class SbGlyph {
     }
 
     static int style(String value) {
+        if (value == null) return 1;
         return switch (value.trim()) {
             case "2" -> 2;
             case "3" -> 3;
@@ -64,9 +71,10 @@ final class SbGlyph {
     }
 
     static float number(String value, float fallback, float min, float max) {
+        if (value == null) return fallback;
         try {
             float parsed = Float.parseFloat(value.trim());
-            return Float.isNaN(parsed) ? fallback : Math.max(min, Math.min(max, parsed));
+            return !Float.isFinite(parsed) ? fallback : Math.max(min, Math.min(max, parsed));
         } catch (NumberFormatException e) {
             return fallback;
         }
@@ -106,7 +114,7 @@ final class SbGlyph {
 
     void configure(float height, float diameter, float ringScale, float dotScale, int style, Layout layout,
                    boolean showDualWifi) {
-        this.style = style;
+        this.style = style == 4 && layout == null ? 1 : style;
         this.layout = layout;
         this.showDualWifi = showDualWifi;
         float d = Math.min(diameter, height);
@@ -118,7 +126,7 @@ final class SbGlyph {
             pNum.getTextBounds("8", 0, 1, bounds);
             capNum = bounds.height();
         }
-        if (style == 4 && layout.form() == Form.CAPSULE) {
+        if (this.style == 4 && layout.form() == Form.CAPSULE) {
             sw = d * 0.083f * ringScale;
             sd = d * 0.108f * dotScale;
             r = (d - Math.max(sw, sd)) / 2f;
@@ -128,7 +136,7 @@ final class SbGlyph {
         sw = d * 0.068f * ringScale;
         sd = d * 0.068f * dotScale;
         r = Math.min((d - sw) / 2f, height / 2f - capNum * 0.56f);
-        float multiplier = style == 4 && layout.form() == Form.SIDE ? 1.6f : 1f;
+        float multiplier = this.style == 4 && layout.form() == Form.SIDE ? 1.6f : 1f;
         width = (2f * r + sw) * multiplier;
     }
 
@@ -419,8 +427,10 @@ final class SbGlyph {
         float ssw = sd * 0.85f, gap = D * 0.068f * 0.35f;
         float r1 = r - sw / 2f - gap - ssw / 2f, r2 = r1 - ssw - gap;
         pStroke.setStrokeWidth(ssw);
-        for (int i = 0; i < data.simCount; i++) {
+        int sims = Math.min(data.simCount, data.signal.length);
+        for (int i = 0; i < sims; i++) {
             float rr = i == 0 ? r1 : r2;
+            if (rr <= 0f) continue;
             int lv = data.signal[i];
             oval.set(cx - rr, cy - rr, cx + rr, cy + rr);
             float g = (float) Math.toDegrees(ssw * 1.6f / rr); // 段间可见空隙 0.6 × 线宽（圆头各伸出半个线宽）
@@ -477,12 +487,12 @@ final class SbGlyph {
         if (data.airplane) return; // 飞行模式不画信号点
 
         float dot = sd * 1.31f, da = D * 0.456f, de = D * 0.1125f;
-        float[] ang = {34.5f, 11.5f, -11.5f, -34.5f}; // 自下而上 1→4 格
-        for (int i = 0; i < data.simCount; i++) {
+        int sims = Math.min(data.simCount, data.signal.length);
+        for (int i = 0; i < sims; i++) {
             int lv = data.signal[i];
             float ccx = cx + (i == 0 ? de : -de); // 左组弧心在右、右组弧心在左，呈括号形
             for (int k = 0; k < 4; k++) {
-                double t = Math.toRadians(i == 0 ? 180f - ang[k] : ang[k]);
+                double t = Math.toRadians(i == 0 ? 180f - RING3_ANG[k] : RING3_ANG[k]);
                 pFill.setColor(k < lv ? fg : track);
                 c.drawCircle(ccx + da * (float) Math.cos(t), cy + da * (float) Math.sin(t), dot / 2f, pFill);
             }
@@ -582,7 +592,7 @@ final class SbGlyph {
         int lit = litColor();
 
         // 底部：信号点，每张卡一排，压在圆环底部的缺口里
-        int rows = data.airplane ? 0 : data.simCount;
+        int rows = data.airplane ? 0 : Math.min(data.simCount, data.signal.length);
         float dot = sd, step = dot * 1.8f, rowD = dot * 1.05f;
         // 信号点上移：两排时最下面一排的下沿与圆环外沿齐平；一排时下沿落在圆环中线
         float dotY = rows == 2 ? cy + r + sw / 2f - rowD - dot / 2f : cy + r - dot / 2f;
@@ -635,12 +645,9 @@ final class SbGlyph {
 
     /** 机头朝上的飞机（宽 w、高 h 的矩形内）。 */
     private void planePath(float x, float y, float w, float h) {
-        float[] p = {0.50f, 0.00f, 0.57f, 0.07f, 0.57f, 0.37f, 0.98f, 0.60f, 0.98f, 0.71f, 0.57f, 0.57f,
-                0.57f, 0.80f, 0.71f, 0.90f, 0.71f, 0.98f, 0.50f, 0.92f, 0.29f, 0.98f, 0.29f, 0.90f,
-                0.43f, 0.80f, 0.43f, 0.57f, 0.02f, 0.71f, 0.02f, 0.60f, 0.43f, 0.37f, 0.43f, 0.07f};
         path.reset();
-        path.moveTo(x + p[0] * w, y + p[1] * h);
-        for (int i = 2; i < p.length; i += 2) path.lineTo(x + p[i] * w, y + p[i + 1] * h);
+        path.moveTo(x + PLANE_PTS[0] * w, y + PLANE_PTS[1] * h);
+        for (int i = 2; i < PLANE_PTS.length; i += 2) path.lineTo(x + PLANE_PTS[i] * w, y + PLANE_PTS[i + 1] * h);
         path.close();
     }
 
@@ -672,18 +679,21 @@ final class SbGlyph {
         float vis = gap ? (e - s) - 2f * half : e - s;
         float p = s + vis * frac;
         if (gap && p > mid - half) p += 2f * half;
-        float[][] segs = gap ? new float[][]{{s, mid - half}, {mid + half, e}} : new float[][]{{s, e}};
-        for (float[] g : segs) {
-            arc(c, g[0], g[1], track);
-            if (frac > 0f) arc(c, g[0], Math.min(g[1], p), lit);
+        if (gap) {
+            arc(c, s, mid - half, track);
+            if (frac > 0f) arc(c, s, Math.min(mid - half, p), lit);
+            arc(c, mid + half, e, track);
+            if (frac > 0f) arc(c, mid + half, Math.min(e, p), lit);
+        } else {
+            arc(c, s, e, track);
+            if (frac > 0f) arc(c, s, Math.min(e, p), lit);
         }
     }
 
     private void boltPath(float x, float y, float w, float h) {
-        float[] pts = {0.62f, 0f, 0.05f, 0.58f, 0.44f, 0.58f, 0.36f, 1f, 0.95f, 0.40f, 0.56f, 0.40f};
         path.reset();
-        path.moveTo(x + pts[0] * w, y + pts[1] * h);
-        for (int i = 2; i < pts.length; i += 2) path.lineTo(x + pts[i] * w, y + pts[i + 1] * h);
+        path.moveTo(x + BOLT_PTS[0] * w, y + BOLT_PTS[1] * h);
+        for (int i = 2; i < BOLT_PTS.length; i += 2) path.lineTo(x + BOLT_PTS[i] * w, y + BOLT_PTS[i + 1] * h);
         path.close();
     }
 

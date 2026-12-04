@@ -20,7 +20,7 @@ final class NcSpacing {
     private final XposedModule module;
     private final Handler main = new Handler(Looper.getMainLooper());
     private WeakReference<Object> panel = new WeakReference<>(null);
-    private float gapDp;
+    private volatile float gapDp;
 
     NcSpacing(XposedModule module) {
         this.module = module;

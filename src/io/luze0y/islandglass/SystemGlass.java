@@ -130,7 +130,7 @@ final class SystemGlass {
     void install() throws Throwable {
         load();
         Conf.subscribe(k -> {
-            if (k != null && k.startsWith("sysglass")) {
+            if (k != null && k.startsWith("sysglass") && !"sysglass_panel_fps".equals(k)) {
                 load();
                 Log.i(TAG, "system glass config changed: " + k);
                 main.removeCallbacks(replayAll); // 连续拖动滑块时合并为一次重放
@@ -164,10 +164,14 @@ final class SystemGlass {
         module.hook(resolve).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object g = chain.getArg(0);
             Object s = chain.getArg(1);
-            if (IN_PARAMS.get() || SKIP.get() || g == null || !(s instanceof Integer)) return chain.proceed();
+            if (IN_PARAMS.get() || g == null || !(s instanceof Integer)) return chain.proceed();
             int style = (Integer) s;
             if (style < GLASS_MIN || style > GLASS_MAX) return chain.proceed();
             Object r = chain.proceed();
+            if (SKIP.get()) {
+                restore(g);
+                return r;
+            }
             Float textBlur = NcTextGlass.applyingBlur();
             if (textBlur == null) {
                 scale(g);
@@ -212,22 +216,26 @@ final class SystemGlass {
                 bgLast.put(chain.getThisObject(), raw);
             }
             float k = on ? bgBlur : 1f;
-            if (k == 1f || raw <= 0f) return chain.proceed();
+            if (k == 1f || raw <= 0f || Float.isNaN(raw)) return chain.proceed();
             return chain.proceed(new Object[]{Math.min(1f, Math.max(raw * BG_BLUR_MIN, raw * k))});
         });
         mBgSet = m;
         Log.i(TAG, "system glass bg blur hook installed");
     }
 
-    private void replayBg() {
+    private int replayBg() {
         Method m = mBgSet;
-        if (m == null) return;
+        if (m == null) return 0;
         List<Object> objs = new ArrayList<>();
         List<Float> vals = new ArrayList<>();
         synchronized (bgLast) {
             for (Map.Entry<Object, Float> e : bgLast.entrySet()) {
-                objs.add(e.getKey());
-                vals.add(e.getValue());
+                Object obj = e.getKey();
+                Float val = e.getValue();
+                if (obj != null && val != null) {
+                    objs.add(obj);
+                    vals.add(val);
+                }
             }
         }
         for (int i = 0; i < objs.size(); i++) {
@@ -237,6 +245,7 @@ final class SystemGlass {
                 Log.w(TAG, "system glass bg blur reapply failed", t);
             }
         }
+        return objs.size();
     }
 
     private int hookCustomized(Class<?> vi) {
@@ -244,9 +253,14 @@ final class SystemGlass {
         for (Method x : vi.getDeclaredMethods()) {
             if (!x.getName().equals("setMaterialCustomized")) continue;
             final int n = x.getParameterCount();
-            if ((n != 10 && n != 14) || x.getParameterTypes()[0] != float.class) continue;
+            if (n != 10 && n != 14) continue;
+            Class<?>[] ps = x.getParameterTypes();
             final int fin = n == 10 ? 8 : 11;
             final int[] ops = n == 10 ? new int[]{3, 6} : new int[]{3, 6, 9};
+            if (ps[0] != float.class || ps[1] != float.class || ps[fin] != float.class) continue;
+            boolean opsOk = true;
+            for (int idx : ops) if (ps[idx] != float.class) { opsOk = false; break; }
+            if (!opsOk) continue;
             final Method mx = x;
             mx.setAccessible(true);
             module.hook(x).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -446,6 +460,25 @@ final class SystemGlass {
         }
     }
 
+    /** 排除窗口重放时，若解析器未重写某些先前已被缩放过的字段，从记住的原值还原。 */
+    private void restore(Object g) {
+        synchronized (geoStates) {
+            GeoState st = geoStates.remove(g);
+            if (st == null) return;
+            for (int i = 0; i < geo.length; i++) {
+                Field f = geo[i];
+                if (f == null) continue;
+                try {
+                    float now = f.getFloat(g);
+                    if (Float.compare(now, st.out[i]) == 0 && Float.compare(st.orig[i], now) != 0) {
+                        f.setFloat(g, st.orig[i]);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     private float factor(int i) {
         if (!on) return 1f;
         switch (i) {
@@ -515,9 +548,10 @@ final class SystemGlass {
         List<Rec> snaps = new ArrayList<>();
         synchronized (recs) {
             for (Map.Entry<Object, Rec> e : recs.entrySet()) {
+                Object key = e.getKey();
                 Rec cp = copy(e.getValue());
-                if (cp != null) {
-                    impls.add(e.getKey());
+                if (key != null && cp != null) {
+                    impls.add(key);
                     snaps.add(cp);
                 }
             }
@@ -537,8 +571,8 @@ final class SystemGlass {
             v.post(() -> replay(impl, v, r));
             n++;
         }
-        replayBg();
-        Log.i(TAG, "system glass live reapply x" + n + ", bg x" + bgLast.size());
+        int bgCount = replayBg();
+        Log.i(TAG, "system glass live reapply x" + n + ", bg x" + bgCount);
     }
 
     private void replay(Object impl, View v, Rec r) {
@@ -572,7 +606,7 @@ final class SystemGlass {
     private static float num(String key, float max) {
         try {
             float v = Float.parseFloat(Conf.get("persist.land." + key, "1").trim());
-            return Float.isNaN(v) ? 1f : Math.max(0f, Math.min(max, v));
+            return !Float.isFinite(v) ? 1f : Math.max(0f, Math.min(max, v));
         } catch (Throwable t) {
             return 1f;
         }

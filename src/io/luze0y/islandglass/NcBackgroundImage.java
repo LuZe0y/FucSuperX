@@ -30,7 +30,7 @@ final class NcBackgroundImage {
     private NcBackgroundImage() {}
 
     static String file(String id) {
-        return id.matches("[0-9a-f]{32}") ? "nc-bg-" + id + ".jpg" : null;
+        return id != null && id.matches("[0-9a-f]{32}") ? "nc-bg-" + id + ".jpg" : null;
     }
 
     static Bitmap decode(ImageDecoder.Source source) throws IOException {
@@ -68,14 +68,22 @@ final class NcBackgroundImage {
     }
 
     static Bitmap rasterize(Context context, Drawable image, int width, int height) {
-        if (image instanceof BitmapDrawable source && source.getBitmap().getConfig() == Bitmap.Config.HARDWARE) {
-            Bitmap software = source.getBitmap().copy(Bitmap.Config.ARGB_8888, false);
-            if (software == null) return null;
-            image = new BitmapDrawable(context.getResources(), software);
+        Bitmap temp = null;
+        if (image instanceof BitmapDrawable source) {
+            Bitmap src = source.getBitmap();
+            if (src != null && src.getConfig() == Bitmap.Config.HARDWARE) {
+                temp = src.copy(Bitmap.Config.ARGB_8888, false);
+                if (temp == null) return null;
+                image = new BitmapDrawable(context.getResources(), temp);
+            }
         }
-        Bitmap frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, false);
-        drawBackground(new Canvas(frame), image);
-        return frame;
+        try {
+            Bitmap frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, false);
+            drawBackground(new Canvas(frame), image);
+            return frame;
+        } finally {
+            if (temp != null) temp.recycle();
+        }
     }
 
     static Drawable readWallpaper(Context context) throws ReflectiveOperationException, IOException {
@@ -90,6 +98,7 @@ final class NcBackgroundImage {
 
         Class<?> global = Class.forName("android.view.WindowManagerGlobal");
         Object wm = global.getMethod("getWindowManagerService").invoke(null);
+        if (wm == null) return null;
         // 由窗口服务读取壁纸本身，供动态壁纸在通知中心使用当前画面。
         Bitmap frame = (Bitmap) Class.forName("android.view.IWindowManager")
                 .getMethod("screenshotWallpaper").invoke(wm);

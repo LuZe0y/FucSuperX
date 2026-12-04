@@ -66,6 +66,9 @@ final class NcBackground {
     private float progress;
     private Object notificationLaunch;
     private float launchAlpha = 1f;
+    private final Runnable wallpaperRefresh = () -> {
+        if (portrait && NcBackgroundImage.WALLPAPER.equals(source.mode())) load();
+    };
 
     NcBackground(XposedModule module) {
         this.module = module;
@@ -122,8 +125,11 @@ final class NcBackground {
             return chain.proceed();
         });
         module.hook(radius).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-            barState = bar.getInt(nc.get(chain.getThisObject()));
-            if (darkGlass != null) darkGlass.setUnlocked(barState == SHADE_STATE);
+            Object npvc = nc.get(chain.getThisObject());
+            if (npvc != null) {
+                barState = bar.getInt(npvc);
+                if (darkGlass != null) darkGlass.setUnlocked(barState == SHADE_STATE);
+            }
             return chain.proceed();
         });
         module.hook(holderBackground).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -135,7 +141,8 @@ final class NcBackground {
                 launchAlpha = 1f;
             }
             if (previous == 0f && progress > 0f) {
-                page = currentPage.getInt(panelState.invoke(null));
+                Object stateInstance = panelState.invoke(null);
+                if (stateInstance != null) page = currentPage.getInt(stateInstance);
                 refreshSelection();
             } else if (portrait) {
                 show();
@@ -230,9 +237,8 @@ final class NcBackground {
                 Object task = chain.getArg(0);
                 if (portrait && NcBackgroundImage.WALLPAPER.equals(source.mode()) && task != null
                         && (int) activityType.invoke(task) == HOME_TASK) {
-                    main.postDelayed(() -> {
-                        if (NcBackgroundImage.WALLPAPER.equals(source.mode())) load();
-                    }, 350);
+                    main.removeCallbacks(wallpaperRefresh);
+                    main.postDelayed(wallpaperRefresh, 350);
                 }
                 return result;
             });
@@ -398,7 +404,12 @@ final class NcBackground {
             int surfaceVisibility = alpha > 0f && !drawExit ? View.VISIBLE : View.INVISIBLE;
             setWillNotDraw(!drawExit && alpha != 1f);
             if (surface.getVisibility() != surfaceVisibility) surface.setVisibility(surfaceVisibility);
-            if (surfaceVisibility == View.VISIBLE) surface.setAlpha(alpha);
+            if (surfaceVisibility == View.VISIBLE) {
+                surface.setAlpha(alpha);
+                surface.ensureBackdrop();
+            } else {
+                surface.clearBackdrop();
+            }
             setAlpha(drawExit ? alpha : 1f);
             setVisibility(alpha > 0f ? View.VISIBLE : View.INVISIBLE);
         }
@@ -495,10 +506,42 @@ final class NcBackground {
             }
         }
 
-        private void publishFrame() {
-            if (glassBackdrop == null || recordingRoot == null || frame == null) return;
+        void ensureBackdrop() {
+            if (glassBackdrop == null || frame == null || getViewRoot == null) return;
+            Object root = recordingRoot;
+            if (root == null) {
+                try {
+                    root = getViewRoot.invoke(this);
+                } catch (ReflectiveOperationException e) {
+                    return;
+                }
+            }
+            if (root == null) return;
             try {
-                glassBackdrop.set(this, recordingRoot, frame);
+                glassBackdrop.set(this, root, frame);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                Log.w(TAG, "nc glass backdrop failed", e);
+            }
+        }
+
+        void clearBackdrop() {
+            if (glassBackdrop != null) glassBackdrop.clear(this);
+        }
+
+        private void publishFrame() {
+            if (glassBackdrop == null || frame == null) return;
+            if (getVisibility() != View.VISIBLE && recordingRoot == null) return;
+            Object root = recordingRoot;
+            if (root == null && getViewRoot != null) {
+                try {
+                    root = getViewRoot.invoke(this);
+                } catch (ReflectiveOperationException e) {
+                    return;
+                }
+            }
+            if (root == null) return;
+            try {
+                glassBackdrop.set(this, root, frame);
                 invalidate();
             } catch (ReflectiveOperationException | RuntimeException e) {
                 Log.w(TAG, "nc glass backdrop failed", e);
@@ -530,6 +573,7 @@ final class NcBackground {
                 Log.w(TAG, "nc background surface unavailable", e);
                 return false;
             }
+            if (canvas == null) return false;
             try {
                 NcBackgroundImage.drawBackground(canvas, image);
             } finally {

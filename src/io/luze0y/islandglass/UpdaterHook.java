@@ -7,6 +7,7 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -69,11 +70,14 @@ final class UpdaterHook {
             String name = m.getName();
             if ("startAutoCheck".equals(name) && m.getParameterCount() == 2
                     && m.getParameterTypes()[0] == boolean.class) {
+                final Class<?> ret = m.getReturnType();
                 module.hook(m).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object type = chain.getArg(1);
                     String t = type instanceof Enum ? ((Enum<?>) type).name() : String.valueOf(type);
                     if (!blocking() || "INSTANTLY".equals(t)) return chain.proceed();
                     Log.i(TAG, "updater: auto check blocked, trigger=" + t);
+                    if (ret == boolean.class) return Boolean.FALSE;
+                    if (ret == int.class) return 0;
                     return null;
                 });
                 n++;
@@ -116,11 +120,14 @@ final class UpdaterHook {
             if (fState == null || fReason == null) throw new IllegalStateException(task.getName() + " state fields");
             fState.setAccessible(true);
             fReason.setAccessible(true);
+            Constructor<?> resCtor = resCls.getDeclaredConstructor();
+            resCtor.setAccessible(true);
             Method setRet = resCls.getMethod("setRetcode", int.class);
+            setRet.setAccessible(true);
             final Field state = fState, reason = fReason;
             module.hook(bg).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 if (!blocking()) return chain.proceed();
-                Object r = resCls.getDeclaredConstructor().newInstance();
+                Object r = resCtor.newInstance();
                 setRet.invoke(r, 210); // CHECK_RESULT_CODE_ALREAD_NEWEST
                 Object self = chain.getThisObject();
                 state.setInt(self, 8);
@@ -137,15 +144,18 @@ final class UpdaterHook {
 
     /** 用 DexKit 定位检查任务的后台方法；命中缓存时不加载原生库、不搜索。 */
     private Method findCheckTask(ClassLoader cl, ApplicationInfo ai) throws Throwable {
+        if (ai == null || ai.sourceDir == null) throw new IllegalStateException("missing updater apk path");
         String apk = ai.sourceDir;
         File f = new File(apk);
         String key = QUERY_VER + "|" + apk + "|" + f.length() + "|" + f.lastModified();
         String dir = ai.deviceProtectedDataDir != null ? ai.deviceProtectedDataDir : ai.dataDir;
-        File cache = new File(dir, CACHE);
+        File cache = dir == null ? null : new File(dir, CACHE);
         Properties p = new Properties();
-        try (FileInputStream in = new FileInputStream(cache)) {
-            p.load(in);
-        } catch (Throwable ignored) {
+        if (cache != null) {
+            try (FileInputStream in = new FileInputStream(cache)) {
+                p.load(in);
+            } catch (Throwable ignored) {
+            }
         }
         String hit = key.equals(p.getProperty("key")) ? p.getProperty("check_task") : null;
         if (hit != null) {
@@ -171,16 +181,20 @@ final class UpdaterHook {
         Log.i(TAG, "dexkit: check task " + md.getClassName() + "." + md.getMethodName()
                 + " (" + (SystemClock.uptimeMillis() - t0) + " ms)");
 
-        p.clear();
-        p.setProperty("key", key);
-        p.setProperty("check_task", md.toDexMethod().serialize());
-        File tmp = new File(dir, CACHE + "." + android.os.Process.myPid());
-        try (FileOutputStream out = new FileOutputStream(tmp)) {
-            p.store(out, "FucSuperX DexKit cache");
-        } catch (Throwable t) {
-            Log.w(TAG, "dexkit cache write: " + t);
+        if (cache != null) {
+            p.clear();
+            p.setProperty("key", key);
+            p.setProperty("check_task", md.toDexMethod().serialize());
+            File tmp = new File(dir, CACHE + "." + android.os.Process.myPid());
+            boolean written = false;
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                p.store(out, "FucSuperX DexKit cache");
+                written = true;
+            } catch (Throwable t) {
+                Log.w(TAG, "dexkit cache write: " + t);
+            }
+            if (!written || !tmp.renameTo(cache)) tmp.delete();
         }
-        if (!tmp.renameTo(cache)) tmp.delete();
         return m;
     }
 

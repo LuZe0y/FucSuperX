@@ -26,6 +26,7 @@ final class NcTextGlassShader {
             uniform float4 uLight;      // RGB, intensity
             uniform float4 uStroke;     // width, saturation, primary and secondary weights
             uniform float4 uMaterial;   // refraction displacement, range, saturation, opacity
+            uniform float2 uReveal;     // opacity multiplier (0..1), allow no-backdrop fallback (0 or 1)
 
             float3 ncBackdrop(float2 coord, float distance, float2 normal, float4 backdrop) {
                 float backdropAlpha = max(backdrop.a, 0.00001);
@@ -45,8 +46,11 @@ final class NcTextGlassShader {
             }
 
             float4 main(float2 coord) {
-                float glyphAlpha = uContext.eval(coord).a * uMaterial.w;
+                float glyphAlpha = uContext.eval(coord).a * uMaterial.w * uReveal.x;
                 if (glyphAlpha <= 0.0) return float4(0.0);
+
+                float4 backdrop = uBackground.eval(coord);
+                if (backdrop.a <= 0.0 && uReveal.y <= 0.0) return float4(0.0);
 
                 float3 sdf = sdfTex.eval(coord).xyz;
                 float distance = sdf.x / (16.0 * sqrt(2.0));
@@ -54,7 +58,6 @@ final class NcTextGlassShader {
 
                 // Keep the same tint and rim over the live scene while the recorder starts.
                 float4 fill = float4(uTint.rgb * uTint.a, uTint.a);
-                float4 backdrop = uBackground.eval(coord);
                 if (backdrop.a > 0.0) {
                     float3 color = ncBackdrop(coord, distance, normal, backdrop);
                     float gray = dot(color, float3(0.299, 0.587, 0.114));
@@ -85,7 +88,13 @@ final class NcTextGlassShader {
     private Api api;
 
     RuntimeShader create() {
-        return new RuntimeShader(SOURCE);
+        RuntimeShader shader = new RuntimeShader(SOURCE);
+        setReveal(shader, 1f, true);
+        return shader;
+    }
+
+    void setReveal(RuntimeShader shader, float alpha, boolean allowFallback) {
+        shader.setFloatUniform("uReveal", Math.max(0f, Math.min(1f, alpha)), allowFallback ? 1f : 0f);
     }
 
     Preset readPreset(View view) throws ReflectiveOperationException {

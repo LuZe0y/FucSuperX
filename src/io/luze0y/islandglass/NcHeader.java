@@ -12,6 +12,7 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.TextView;
 
@@ -80,6 +81,8 @@ final class NcHeader {
     private Method mSetMeasured;
     private int idDate, idIcons;
     private final Map<View, Boolean> headers = new WeakHashMap<>();      // header -> 是否通知中心（null = 未判定）
+    private final Map<View, Float> headerAlphas = new WeakHashMap<>();   // header -> 虚拟淡入淡出透明度（保持宿主 View.alpha=1）
+    private boolean bypassHeaderAlpha;
     private final Map<TextView, float[]> sizes = new WeakHashMap<>();    // 时间 -> {系统字号, 上次写入}
     private final Map<TextView, Integer> gravity = new WeakHashMap<>();  // 日期 -> 原 gravity
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -87,7 +90,7 @@ final class NcHeader {
     NcHeader(XposedModule module, ClassLoader systemUiLoader) {
         this.module = module;
         this.systemUiLoader = systemUiLoader;
-        textGlass = new NcTextGlass(systemUiLoader);
+        textGlass = new NcTextGlass(module, systemUiLoader);
     }
 
     void install(ClassLoader cl) throws Throwable {
@@ -180,11 +183,24 @@ final class NcHeader {
                 boolean.class, int.class, int.class, int.class, int.class);
         module.hook(rl).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object r = chain.proceed();
-            List<View> bs = null;
+            Object self = chain.getThisObject();
+            View match = null;
+            List<View> more = null;
             synchronized (blurWant) {
-                if (!blurWant.isEmpty()) bs = new ArrayList<>(blurWant.keySet());
+                if (!blurWant.isEmpty()) {
+                    for (View b : blurWant.keySet()) {
+                        if (b != null && b.getParent() == self) {
+                            if (match == null) match = b;
+                            else {
+                                if (more == null) more = new ArrayList<>(2);
+                                more.add(b);
+                            }
+                        }
+                    }
+                }
             }
-            if (bs != null) for (View b : bs) if (b.getParent() == chain.getThisObject()) stretch(b);
+            if (match != null) stretch(match);
+            if (more != null) for (View b : more) stretch(b);
             return r;
         });
         // 日期文本由 VivoDateView.updateDate 按「M月d日\nEEEE」生成（日期变化、语言、时区等都会重设），每次生成后合并成一行
@@ -192,11 +208,12 @@ final class NcHeader {
             Class<?> dv = cl.loadClass("com.vivo.systemuiplugin.systemui.statusbar.header.VivoDateView");
             Method updateDate = dv.getDeclaredMethod("updateDate");
             module.hook(updateDate).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                Object r = chain.proceed();
                 TextView t = (TextView) chain.getThisObject();
+                CharSequence before = t.getText();
+                Object r = chain.proceed();
                 ViewParent p = t.getParent();
                 if (p instanceof View && headerClass.isInstance(p)) {
-                    dates.remove(t); // VivoDateView 这次刚写入原文
+                    if (!TextUtils.equals(before, t.getText())) dates.remove(t); // VivoDateView 这次确实写入了新原文
                     updateDateText((View) p, t);
                 }
                 return r;
@@ -225,6 +242,50 @@ final class NcHeader {
                     textGlass.enabled() ? false : chain.proceed());
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             Log.w(TAG, "nc header: clock transition hooks unavailable", e);
+        }
+        try {
+            Method appear = headerClass.getDeclaredMethod("runAppearScaleAnimate");
+            module.hook(appear).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                View header = (View) chain.getThisObject();
+                boolean activeGlass = useShortTransition(header);
+                if (activeGlass) textGlass.onHeaderAppear(clock(header));
+                Object result = chain.proceed();
+                // runAppearScaleAnimate 在启动 mLandAlphaAnimator 前会调 resetViewState，
+                // 把非玻璃子控件复位回当前虚拟透明度，避免首帧闪一下。
+                if (activeGlass) reapplyVirtualHeaderAlpha(header);
+                return result;
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Log.w(TAG, "nc header: clock appear hook unavailable", e);
+        }
+        try {
+            Method setAlpha = headerClass.getDeclaredMethod("setAlpha", float.class);
+            Method getLandAlpha = headerClass.getDeclaredMethod("getLandHeaderAnimAlpha");
+            // 宿主 VivoQSHeader.alpha < 1 会触发 HWUI saveLayerAlpha，使 GLYPH_EFFECT=4 退化到
+            // BackdropBlurDrawable 无 SDF 路径（整个 300ms 淡入期缺失边缘高光与折射，结束瞬间跳变）。
+            // 保持宿主及文字玻璃控件真实 View.alpha=1，由着色器 uReveal 与非玻璃子控件同步完成淡入淡出。
+            module.hook(setAlpha).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                View header = (View) chain.getThisObject();
+                if (bypassHeaderAlpha || !useShortTransition(header)) return chain.proceed();
+                float alpha = clampAlpha((Float) chain.getArg(0));
+                headerAlphas.put(header, alpha);
+                Object result = null;
+                if (alpha >= 1f || Float.compare(header.getAlpha(), 1f) != 0) {
+                    result = chain.proceed(new Object[]{1f});
+                }
+                applyVirtualHeaderAlpha(header, alpha);
+                return result;
+            });
+            module.hook(getLandAlpha).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                View header = (View) chain.getThisObject();
+                if (useShortTransition(header)) {
+                    Float saved = headerAlphas.get(header);
+                    if (saved != null) return saved;
+                }
+                return chain.proceed();
+            });
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Log.w(TAG, "nc header: virtual alpha hooks unavailable", e);
         }
         try {
             Class<?> spring = pluginLoader.loadClass("com.vivo.systemuiplugin.systemui.qs.anim.QSGridSpringDisplayableKt");
@@ -324,13 +385,69 @@ final class NcHeader {
             int g = act ? Gravity.CENTER_HORIZONTAL : gravity.get(t);
             if (t.getGravity() != g) t.setGravity(g);
         }
-        if (isNc(h)) textGlass.apply(c, d instanceof TextView date ? date : null);
+        if (isNc(h)) {
+            textGlass.apply(c, d instanceof TextView date ? date : null);
+            syncVirtualHeaderAlpha(h);
+        }
     }
 
     private void applyTextGlass(View h) {
         if (!isNc(h)) return;
         View d = child(h, "right_date", ID_DATE, true);
         textGlass.apply(clock(h), d instanceof TextView date ? date : null);
+        syncVirtualHeaderAlpha(h);
+    }
+
+    private static float clampAlpha(float alpha) {
+        return Float.isNaN(alpha) ? 1f : Math.max(0f, Math.min(1f, alpha));
+    }
+
+    private void setRawHeaderAlpha(View header, float alpha) {
+        bypassHeaderAlpha = true;
+        try {
+            header.setAlpha(alpha);
+        } finally {
+            bypassHeaderAlpha = false;
+        }
+    }
+
+    private void syncVirtualHeaderAlpha(View header) {
+        if (useShortTransition(header)) {
+            Float saved = headerAlphas.get(header);
+            if (saved == null) {
+                saved = clampAlpha(header.getAlpha());
+                headerAlphas.put(header, saved);
+                if (Float.compare(header.getAlpha(), 1f) != 0) setRawHeaderAlpha(header, 1f);
+            }
+            applyVirtualHeaderAlpha(header, saved);
+        } else {
+            Float saved = headerAlphas.remove(header);
+            if (saved != null) {
+                if (header instanceof ViewGroup group) {
+                    for (int i = 0; i < group.getChildCount(); i++) {
+                        View v = group.getChildAt(i);
+                        if (Float.compare(v.getAlpha(), 1f) != 0) v.setAlpha(1f);
+                    }
+                }
+                setRawHeaderAlpha(header, saved);
+            }
+        }
+    }
+
+    private void reapplyVirtualHeaderAlpha(View header) {
+        Float saved = headerAlphas.get(header);
+        if (saved != null) applyVirtualHeaderAlpha(header, saved);
+    }
+
+    private void applyVirtualHeaderAlpha(View header, float alpha) {
+        textGlass.setHeaderAlpha(alpha);
+        if (header instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View v = group.getChildAt(i);
+                float want = textGlass.hasGlass(v) ? 1f : alpha;
+                if (Float.compare(v.getAlpha(), want) != 0) v.setAlpha(want);
+            }
+        }
     }
 
     /**
@@ -418,13 +535,13 @@ final class NcHeader {
         Typeface cur = t.getTypeface();
         String curVar = t.getFontVariationSettings();
         Object[] st = faces.get(t);
-        if (st == null || cur != st[2] || !Objects.equals(curVar, st[3])) {
+        if (st == null || !Objects.equals(cur, st[2]) || !Objects.equals(curVar, st[3])) {
             st = new Object[]{cur, curVar, cur, curVar};
             faces.put(t, st);
         }
         Typeface wantTf = tf == null ? (Typeface) st[0] : tf;
         String wantVar = tf == null ? (String) st[1] : var;
-        if (cur != wantTf) t.setTypeface(wantTf);
+        if (!Objects.equals(cur, wantTf)) t.setTypeface(wantTf);
         if (!Objects.equals(t.getFontVariationSettings(), wantVar)) {
             try {
                 t.setFontVariationSettings(wantVar);

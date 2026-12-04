@@ -79,12 +79,13 @@ final class NcTopBlur {
                 Object a = chain.getArg(0);
                 if (h <= 0 || !(a instanceof View) || !fOn.getBoolean(v) || !((View) a).isShown()) return r;
                 float y = 0;
-                for (View c = (View) a; c != null && c != v; ) {
+                View c = (View) a;
+                while (c != null && c != v) {
                     y += c.getTop() + c.getTranslationY();
                     ViewParent p = c.getParent();
                     c = p instanceof View ? (View) p : null;
                 }
-                return y < h;
+                return c == v && y < h;
             });
         }
         installFade(cl, nssl);
@@ -94,9 +95,12 @@ final class NcTopBlur {
     private void installFade(ClassLoader cl, Class<?> nssl) throws Throwable {
         load();
         Conf.subscribe(k -> {
-            if (k != null && k.startsWith("nc_top_blur")) {
-                load();
-                MAIN.post(this::applyFade);
+            if (k != null && k.startsWith("nc_")) {
+                MAIN.post(() -> {
+                    float prev = fadeDp;
+                    load();
+                    if (Float.compare(prev, fadeDp) != 0) applyFade();
+                });
             }
         });
         ctrlClass = cl.loadClass(CTRL);

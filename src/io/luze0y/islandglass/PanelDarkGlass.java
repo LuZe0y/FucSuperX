@@ -10,6 +10,8 @@ import android.view.ViewParent;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
@@ -27,8 +29,8 @@ final class PanelDarkGlass {
 
     private record Options(int enabled, float opacity) {
         static Options read() {
-            int nc = "1".equals(Conf.get(NOTIFICATION_KEY, "0")) ? NOTIFICATIONS : 0;
-            int cc = "1".equals(Conf.get(CONTROL_KEY, "0")) ? CONTROL_CENTER : 0;
+            int nc = "1".equals(Conf.get(NOTIFICATION_KEY, "0").trim()) ? NOTIFICATIONS : 0;
+            int cc = "1".equals(Conf.get(CONTROL_KEY, "0").trim()) ? CONTROL_CENTER : 0;
             int depth;
             try {
                 depth = Integer.parseInt(Conf.get(DEPTH_KEY, DEFAULT_DEPTH).trim());
@@ -47,6 +49,7 @@ final class PanelDarkGlass {
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable reloadTask = this::reload;
     private final Class<?> notificationPanel;
     private final Method viewRoot, renderer, entries, applyGeometry;
     private final Field geometries, glass;
@@ -66,6 +69,7 @@ final class PanelDarkGlass {
         geometries = renderType.getDeclaredField("mBlurViewGeometries");
         geometries.setAccessible(true);
         entries = geometries.getType().getMethod("entrySet");
+        entries.setAccessible(true);
         glass = geometry.getField("mNeedGlassEffect");
         usualMask = new Mask(geometry, 3);
         extraMask = new Mask(geometry, 7);
@@ -100,7 +104,8 @@ final class PanelDarkGlass {
         Conf.subscribe(key -> {
             if (Conf.key(NOTIFICATION_KEY).equals(key) || Conf.key(CONTROL_KEY).equals(key)
                     || Conf.key(DEPTH_KEY).equals(key)) {
-                main.post(this::reload);
+                main.removeCallbacks(reloadTask);
+                main.post(reloadTask);
             }
         });
     }
@@ -148,15 +153,26 @@ final class PanelDarkGlass {
             if (vr == null) return;
             Object blur = renderer.invoke(vr);
             if (blur == null) return;
-            Iterable<?> current = (Iterable<?>) entries.invoke(geometries.get(blur));
+            Object map = geometries.get(blur);
+            if (map == null) return;
+            Iterable<?> current = (Iterable<?>) entries.invoke(map);
+            if (current == null) return;
+            List<View> views = new ArrayList<>();
+            List<Object> paramsList = new ArrayList<>();
             for (Object item : current) {
                 Map.Entry<?, ?> entry = (Map.Entry<?, ?>) item;
-                View view = (View) entry.getKey();
+                View view = entry.getKey() instanceof View v ? v : null;
                 Object params = entry.getValue();
-                if (glass.getBoolean(params) && (panels & panelOf(view, root)) != 0) {
-                    applyGeometry.invoke(null, view, params, false);
-                    view.invalidate();
+                if (view != null && params != null && glass.getBoolean(params)
+                        && (panels & panelOf(view, root)) != 0) {
+                    views.add(view);
+                    paramsList.add(params);
                 }
+            }
+            for (int i = 0; i < views.size(); i++) {
+                View view = views.get(i);
+                applyGeometry.invoke(null, view, paramsList.get(i), false);
+                view.invalidate();
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
             Log.w(TAG, "panel dark glass refresh failed", e);

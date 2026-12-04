@@ -25,7 +25,7 @@ final class Pack {
     static final String PK = "pk_", MAGIC = "咕嘎";
     static final String[] SECTIONS = {"island", "sysglass", "nc", "sb"};
     static final String[] NAMES = {"原子岛", "系统液态玻璃", "通知中心", "状态栏"};
-    private static final char[] LETTERS = {'i', 's', 'n', 'b'};
+    private static final String LETTERS = "isnb";
     /** 分组的参数包状态变化时通知各模块用的代表键（各模块按键名前缀过滤订阅）。 */
     private static final String[] TRIGGER = {"island_glass", "sysglass_tint", "nc_clock_scale", "sb_capsule_tint"};
 
@@ -71,7 +71,7 @@ final class Pack {
     };
 
     private static final Pattern VAL = Pattern.compile("[A-Za-z0-9._-]{1,32}");
-    private static final Pattern ITEM = Pattern.compile("([A-Za-z])(\\d{1,3})\\s*[=＝]\\s*([A-Za-z0-9._-]{1,32})");
+    private static final Pattern ITEM = Pattern.compile("(?<![A-Za-z0-9_])([A-Za-z])(\\d{1,3})\\s*[=＝]\\s*([A-Za-z0-9._-]{1,32})");
     private static final Map<String, String> SEC = new HashMap<>();
 
     static {
@@ -97,9 +97,11 @@ final class Pack {
 
     /** 两个值是否等价（数值按大小比较，1 与 1.00 相同）。 */
     private static boolean same(String a, String b) {
+        if (a == null || b == null) return false;
         if (a.equals(b)) return true;
         try {
-            return Double.parseDouble(a) == Double.parseDouble(b);
+            double da = Double.parseDouble(a), db = Double.parseDouble(b);
+            return Double.isFinite(da) && Double.isFinite(db) && da == db;
         } catch (NumberFormatException e) {
             return false;
         }
@@ -107,12 +109,13 @@ final class Pack {
 
     /** values：键 -> 值。只写出与默认值不同的参数；缺失或不合法的按默认值处理。 */
     static String encode(Map<String, String> values) {
+        if (values == null) return MAGIC;
         StringBuilder b = new StringBuilder(MAGIC);
         for (int i = 0; i < KEYS.length; i++) {
             for (int j = 0; j < KEYS[i].length; j++) {
                 String v = values.get(KEYS[i][j][0]);
                 if (!validValue(v) || same(v, KEYS[i][j][1])) continue;
-                b.append(' ').append(LETTERS[i]).append(j + 1).append('=').append(v);
+                b.append(' ').append(LETTERS.charAt(i)).append(j + 1).append('=').append(v);
             }
         }
         return b.toString();
@@ -162,15 +165,18 @@ final class Pack {
         }
         Matcher m = ITEM.matcher(text.substring(at + MAGIC.length()));
         while (m.find()) {
-            int sec = new String(LETTERS).indexOf(Character.toLowerCase(m.group(1).charAt(0)));
+            int sec = LETTERS.indexOf(Character.toLowerCase(m.group(1).charAt(0)));
             int idx = Integer.parseInt(m.group(2)) - 1;
             if (sec < 0 || idx < 0 || idx >= KEYS[sec].length) { // 来自更新的版本
                 p.skipped++;
                 continue;
             }
-            String[] kd = KEYS[sec][idx];
-            if (!same(m.group(3), kd[1])) p.changed++;
-            p.values.put(kd[0], m.group(3));
+            p.values.put(KEYS[sec][idx][0], m.group(3));
+        }
+        for (String[][] section : KEYS) {
+            for (String[] kd : section) {
+                if (!same(p.values.get(kd[0]), kd[1])) p.changed++;
+            }
         }
         return p;
     }

@@ -52,7 +52,7 @@ public class ModuleEntry extends XposedModule {
     private static final String PROP_ON = "persist.land.island_glass_on";
     /** 原子岛总开关。关闭时所有原子岛 Hook 直接走原版（GlassPaint 同样读取）。 */
     static volatile boolean islandOn = readOn();
-    private static boolean DEBUG = "1".equals(sysProp("persist.land.island_glass_debug", "0").trim()); // onModuleLoaded 后按远程偏好刷新
+    private static volatile boolean DEBUG = "1".equals(sysProp("persist.land.island_glass_debug", "0").trim()); // onModuleLoaded 后按远程偏好刷新
 
     private String processName = "";
     private Method setMaterial;
@@ -62,9 +62,10 @@ public class ModuleEntry extends XposedModule {
 
     // ContainerAnimatorCommon 反射缓存
     private Field fBlurVisible, fPaint, fMainCapsule;
-    private Method mSysNeedBlur, mGetDisplayRect, mIsAppTransition;
+    private Method mSysNeedBlur;
+    private volatile Method mGetDisplayRect, mIsAppTransition;
     private SystemGlass systemGlass;
-    private ClassLoader systemUiLoader;
+    private volatile ClassLoader systemUiLoader;
 
     static {
         Log.e(TAG, "class loaded");
@@ -97,18 +98,19 @@ public class ModuleEntry extends XposedModule {
         if (PLUGIN_PKG.equals(param.getPackageName()) && param.isFirstPackage()) {
             onPluginLoader(param.getClassLoader()); // 插件独立进程：直接用应用 ClassLoader 安装原子岛 Hook
         }
-        if (SYSUI.equals(param.getPackageName()) && SYSUI.equals(processName) && param.isFirstPackage()
-                && systemGlass != null) {
+        if (SYSUI.equals(param.getPackageName()) && SYSUI.equals(processName) && param.isFirstPackage()) {
             systemUiLoader = param.getClassLoader();
             try {
                 PanelBlurFps.install(this, systemUiLoader);
             } catch (Throwable t) {
                 error("panel blur fps install failed", t);
             }
-            try {
-                systemGlass.installSysui(param.getClassLoader()); // 下拉面板背景模糊
-            } catch (Throwable t) {
-                error("system glass bg blur install failed", t);
+            if (systemGlass != null) {
+                try {
+                    systemGlass.installSysui(param.getClassLoader()); // 下拉面板背景模糊
+                } catch (Throwable t) {
+                    error("system glass bg blur install failed", t);
+                }
             }
             try {
                 new NcLand(this).install(param.getClassLoader()); // 横屏通知中心分栏
@@ -182,26 +184,32 @@ public class ModuleEntry extends XposedModule {
             Class<?> bm = Class.forName("android.view.blur.BlurMaterial");
             Method m = null;
             for (Method x : bm.getDeclaredMethods()) {
-                if (x.getName().equals("resolveGlassEffectBlurGeometryByStyle") && x.getParameterCount() == 2) { m = x; break; }
+                if (x.getName().equals("resolveGlassEffectBlurGeometryByStyle")
+                        && x.getParameterCount() == 2 && x.getParameterTypes()[1] == int.class) { m = x; break; }
             }
             if (m == null) { info("geometry resolver not found"); return; }
+            Class<?> gc = m.getParameterTypes()[0];
+            final Field fBlur = findField(gc, "mBlurRadius");
+            final Field fRefr = findField(gc, "mRefractionIntensity");
+            final Field fRefrR = findField(gc, "mRefractionRange");
             hook(m).setExceptionMode(ExceptionMode.DEFAULT).intercept(chain -> {
                 Object r = chain.proceed();
-                Object[] a = chain.getArgs().toArray();
-                Object g = a[0];
-                int style = (Integer) a[1];
-                if (!islandOn || g == null || style < 409 || style > 412) return r;
+                Object g = chain.getArg(0);
+                Object s = chain.getArg(1);
+                if (!islandOn || g == null || !(s instanceof Integer)) return r;
+                int style = (Integer) s;
+                if (style < 409 || style > 412) return r;
                 try {
-                    float blur = Math.max(0f, Float.parseFloat(sysProp("persist.land.island_glass_blur", "0").trim()));
-                    float ri = Float.parseFloat(sysProp("persist.land.island_glass_refr", "-1").trim());
-                    float rr = Float.parseFloat(sysProp("persist.land.island_glass_refr_r", "-1").trim());
-                    Class<?> gc = g.getClass();
-                    if (blur >= 0) gc.getField("mBlurRadius").setFloat(g, blur);
-                    if (ri >= 0) gc.getField("mRefractionIntensity").setFloat(g, ri);
-                    if (rr >= 0) gc.getField("mRefractionRange").setFloat(g, rr);
-                    if (DEBUG) diag("geometry style=" + style + " blur=" + gc.getField("mBlurRadius").getFloat(g)
-                            + " refr=" + gc.getField("mRefractionIntensity").getFloat(g)
-                            + " range=" + gc.getField("mRefractionRange").getFloat(g));
+                    float blur = Math.max(0f, parseFloat("persist.land.island_glass_blur", 0f));
+                    float ri = parseFloat("persist.land.island_glass_refr", -1f);
+                    float rr = parseFloat("persist.land.island_glass_refr_r", -1f);
+                    if (fBlur != null && blur >= 0) fBlur.setFloat(g, blur);
+                    if (fRefr != null && ri >= 0) fRefr.setFloat(g, ri);
+                    if (fRefrR != null && rr >= 0) fRefrR.setFloat(g, rr);
+                    if (DEBUG) diag("geometry style=" + style
+                            + " blur=" + (fBlur == null ? "?" : fBlur.getFloat(g))
+                            + " refr=" + (fRefr == null ? "?" : fRefr.getFloat(g))
+                            + " range=" + (fRefrR == null ? "?" : fRefrR.getFloat(g)));
                 } catch (Throwable t) {
                     warn("geometry override failed", t);
                 }
@@ -373,7 +381,16 @@ public class ModuleEntry extends XposedModule {
     private static final float SMALL_MAX_H = 140f;
     private android.view.CompositionSamplingListener sampler;
     private View samplerHost;
+    private final View.OnAttachStateChangeListener samplerDetach = new View.OnAttachStateChangeListener() {
+        @Override public void onViewAttachedToWindow(View v) {}
+        @Override public void onViewDetachedFromWindow(View v) {
+            if (v == samplerHost) stopSampler();
+        }
+    };
+    private final int[] sampleLoc = new int[2];
+    private final android.graphics.Rect wantRect = new android.graphics.Rect();
     private final android.graphics.Rect sampleRect = new android.graphics.Rect();
+    private volatile Method mGetSurfaceControl;
     private long lastSampleReg, lastTextScan;
     private volatile boolean lightBg;
     private boolean invertBroken;
@@ -388,13 +405,10 @@ public class ModuleEntry extends XposedModule {
             if (c == null) return;
             boolean on = !"0".equals(sysProp(PROP_INVERT, "1").trim());
             RectF r = null;
-            if (on && fBlurVisible.getBoolean(anim) && !GlassPaint.dot) {
+            if (on && c.isAttachedToWindow() && fBlurVisible.getBoolean(anim) && !GlassPaint.dot) {
                 Object cap = fMainCapsule.get(anim);
                 if (cap != null) {
-                    if (mGetDisplayRect == null) {
-                        mGetDisplayRect = cap.getClass().getMethod("getDisplayRect");
-                        mIsAppTransition = cap.getClass().getMethod("isAppTransitionRunning");
-                    }
+                    ensureCapsuleMethods(cap);
                     r = (RectF) mGetDisplayRect.invoke(cap);
                 }
             }
@@ -407,30 +421,32 @@ public class ModuleEntry extends XposedModule {
             applyInvert(c, lightBg);
         } catch (Throwable t) {
             invertBroken = true;
+            stopSampler();
             warn("text invert disabled", t);
         }
     }
 
     private void ensureSampler(View c, RectF r) throws Throwable {
-        int[] loc = new int[2];
-        c.getLocationOnScreen(loc);
-        android.graphics.Rect want = new android.graphics.Rect(
-                loc[0] + Math.round(r.left), loc[1] + Math.round(r.top),
-                loc[0] + Math.round(r.right), loc[1] + Math.round(r.bottom));
+        c.getLocationOnScreen(sampleLoc);
+        wantRect.set(
+                sampleLoc[0] + Math.round(r.left), sampleLoc[1] + Math.round(r.top),
+                sampleLoc[0] + Math.round(r.right), sampleLoc[1] + Math.round(r.bottom));
+        if (wantRect.width() <= 0 || wantRect.height() <= 0) return;
         if (sampler != null && samplerHost == c
-                && Math.abs(want.left - sampleRect.left) <= 8 && Math.abs(want.right - sampleRect.right) <= 8
-                && Math.abs(want.top - sampleRect.top) <= 8 && Math.abs(want.bottom - sampleRect.bottom) <= 8) return;
+                && Math.abs(wantRect.left - sampleRect.left) <= 8 && Math.abs(wantRect.right - sampleRect.right) <= 8
+                && Math.abs(wantRect.top - sampleRect.top) <= 8 && Math.abs(wantRect.bottom - sampleRect.bottom) <= 8) return;
         long now = android.os.SystemClock.uptimeMillis();
         if (samplerHost != null && now - lastSampleReg < 200) return;
         Object root = c.getRootSurfaceControl();
         if (root == null || c.getDisplay() == null) return;
-        android.view.SurfaceControl sc = (android.view.SurfaceControl) root.getClass().getMethod("getSurfaceControl").invoke(root);
-        if (sc == null || !sc.isValid()) return;
-        try {
-            invHi = Float.parseFloat(sysProp("persist.land.island_glass_invert_hi", "0.6").trim());
-            invLo = Float.parseFloat(sysProp("persist.land.island_glass_invert_lo", "0.5").trim());
-        } catch (Throwable ignored) {
+        Method getSc = mGetSurfaceControl;
+        if (getSc == null || !getSc.getDeclaringClass().isInstance(root)) {
+            getSc = mGetSurfaceControl = root.getClass().getMethod("getSurfaceControl");
         }
+        android.view.SurfaceControl sc = (android.view.SurfaceControl) getSc.invoke(root);
+        if (sc == null || !sc.isValid()) return;
+        invHi = parseFloat("persist.land.island_glass_invert_hi", 0.6f);
+        invLo = parseFloat("persist.land.island_glass_invert_lo", 0.5f);
         if (sampler == null) {
             sampler = new android.view.CompositionSamplingListener(c.getContext().getMainExecutor()) {
                 @Override
@@ -441,29 +457,36 @@ public class ModuleEntry extends XposedModule {
         } else if (samplerHost != null) {
             android.view.CompositionSamplingListener.unregister(sampler);
         }
-        android.view.CompositionSamplingListener.register(sampler, c.getDisplay().getDisplayId(), sc, want);
-        sampleRect.set(want);
+        if (samplerHost != c) {
+            if (samplerHost != null) samplerHost.removeOnAttachStateChangeListener(samplerDetach);
+            c.addOnAttachStateChangeListener(samplerDetach);
+        }
+        android.view.CompositionSamplingListener.register(sampler, c.getDisplay().getDisplayId(), sc, new android.graphics.Rect(wantRect));
+        sampleRect.set(wantRect);
         samplerHost = c;
         lastSampleReg = now;
-        if (DEBUG) diag("sampler -> " + want.toShortString());
+        if (DEBUG) diag("sampler -> " + wantRect.toShortString());
     }
 
     private void onLuma(float l) {
+        View h = samplerHost;
+        if (h == null) return;
         boolean nl = lightBg ? l > invLo : l > invHi;
         if (DEBUG) diag("luma=" + l + " light=" + nl);
         if (nl == lightBg) return;
         lightBg = nl;
-        View h = samplerHost;
-        if (h != null) h.postInvalidateOnAnimation();
+        h.postInvalidateOnAnimation();
     }
 
     private void stopSampler() {
-        if (sampler != null && samplerHost != null) {
+        View prev = samplerHost;
+        if (sampler != null && prev != null) {
             try {
                 android.view.CompositionSamplingListener.unregister(sampler);
             } catch (Throwable ignored) {
             }
         }
+        if (prev != null) prev.removeOnAttachStateChangeListener(samplerDetach);
         samplerHost = null;
         sampleRect.setEmpty();
         lightBg = false;
@@ -537,9 +560,18 @@ public class ModuleEntry extends XposedModule {
         }
     }
 
-    private Method mGetDisplayRadius, mSetRegion;
+    private volatile Method mGetDisplayRadius, mSetRegion;
     private final RectF lastRegion = new RectF();
     private float lastRadius = -1f;
+
+    private void ensureCapsuleMethods(Object cap) throws NoSuchMethodException {
+        if (mGetDisplayRect == null) {
+            mGetDisplayRect = cap.getClass().getMethod("getDisplayRect");
+        }
+        if (mIsAppTransition == null) {
+            mIsAppTransition = findMethod(cap.getClass(), "isAppTransitionRunning");
+        }
+    }
 
     /**
      * 应用收回原子岛（单胶囊）时，胶囊形状由 CapsuleInterpolatorAnimator 逐帧 setProp 驱动，
@@ -553,10 +585,7 @@ public class ModuleEntry extends XposedModule {
             Object cap = fMainCapsule.get(anim);
             Object c = fContainer == null ? null : fContainer.get(anim);
             if (cap == null || c == null) return;
-            if (mGetDisplayRect == null) {
-                mGetDisplayRect = cap.getClass().getMethod("getDisplayRect");
-                mIsAppTransition = cap.getClass().getMethod("isAppTransitionRunning");
-            }
+            ensureCapsuleMethods(cap);
             if (mGetDisplayRadius == null) mGetDisplayRadius = cap.getClass().getMethod("getDisplayRadius");
             if (mSetRegion == null) mSetRegion = c.getClass().getMethod("setMaterialRegion", RectF.class, float.class);
             RectF r = (RectF) mGetDisplayRect.invoke(cap);
@@ -635,15 +664,15 @@ public class ModuleEntry extends XposedModule {
         try {
             Object cap = fMainCapsule.get(anim);
             if (cap == null) return;
-            if (mGetDisplayRect == null) {
-                mGetDisplayRect = cap.getClass().getMethod("getDisplayRect");
-                mIsAppTransition = cap.getClass().getMethod("isAppTransitionRunning");
-            }
+            ensureCapsuleMethods(cap);
             boolean d = isDot((RectF) mGetDisplayRect.invoke(cap));
             if (d != GlassPaint.dot) {
                 GlassPaint.dot = d;
                 Object p = fPaint.get(anim);
-                if (p instanceof Paint && !d && fBlurVisible.getBoolean(anim)) ((Paint) p).setColor(0); // 离开圆点立即恢复透明
+                if (p instanceof Paint && !d && fBlurVisible.getBoolean(anim)) {
+                    ((Paint) p).setColor(0); // 离开圆点立即恢复透明
+                    ((Paint) p).setShader(null);
+                }
                 if (DEBUG) diag("dot=" + d);
             }
         } catch (Throwable t) {
@@ -656,15 +685,13 @@ public class ModuleEntry extends XposedModule {
         try {
             Object cap = fMainCapsule.get(anim);
             if (cap == null) return false;
-            if (mGetDisplayRect == null) {
-                mGetDisplayRect = cap.getClass().getMethod("getDisplayRect");
-                mIsAppTransition = cap.getClass().getMethod("isAppTransitionRunning");
-            }
+            ensureCapsuleMethods(cap);
             RectF r = (RectF) mGetDisplayRect.invoke(cap);
             if (r == null || r.width() < 2f || r.height() < 2f) { forceWhy = "rect=" + r; return false; }
             // 原版在"应用收回到原子岛"的弹簧动画期间（约 1s，onSpringEnded 才清标志）不开材质，表现为首次出现延迟。
             // 默认忽略该标志、动画期间也保持玻璃；persist.land.island_glass_trans=0 可恢复原版行为。
-            if (!"1".equals(sysProp(PROP_TRANS, "1").trim()) && Boolean.TRUE.equals(mIsAppTransition.invoke(cap))) {
+            if (!"1".equals(sysProp(PROP_TRANS, "1").trim())
+                    && mIsAppTransition != null && Boolean.TRUE.equals(mIsAppTransition.invoke(cap))) {
                 forceWhy = "appTransition";
                 return false;
             }
@@ -705,6 +732,7 @@ public class ModuleEntry extends XposedModule {
     }
 
     private void onConfig(View v, Configuration cfg) throws Throwable {
+        if (!islandOn || v == null || cfg == null) return;
         Integer cur = applied.get(v);
         if (cur == null) return;
         int want = styleFor(cfg);
@@ -727,8 +755,14 @@ public class ModuleEntry extends XposedModule {
             applied.remove(v);
             return;
         }
+        Method uba = mUpdateBlur != null && mUpdateBlur.getDeclaringClass().isInstance(anim)
+                ? mUpdateBlur : findMethod(anim.getClass(), "updateBlurAppearance", boolean.class);
+        if (uba == null) {
+            applyStyle(v, want);
+            return;
+        }
         visible.setBoolean(anim, false);
-        anim.getClass().getMethod("updateBlurAppearance", boolean.class).invoke(anim, true);
+        uba.invoke(anim, true);
         info("ui mode changed, reapply " + cur + " -> " + want);
     }
 
@@ -750,7 +784,7 @@ public class ModuleEntry extends XposedModule {
             }
             return;
         }
-        if (!key.startsWith("island_glass")) return;
+        if (key == null || !key.startsWith("island_glass")) return;
         View[] views;
         synchronized (applied) {
             views = applied.keySet().toArray(new View[0]);
@@ -769,7 +803,7 @@ public class ModuleEntry extends XposedModule {
     }
 
     private void reapply(View v) throws Throwable {
-        if (!applied.containsKey(v)) return;
+        if (!islandOn || v == null || !applied.containsKey(v)) return;
         Object anim = readField(v, "mContainerAnimator");
         Field visible = anim == null ? null : findField(anim.getClass(), "mBlurVisible");
         if (visible == null) {
@@ -777,14 +811,22 @@ public class ModuleEntry extends XposedModule {
             return;
         }
         if (!visible.getBoolean(anim)) return; // 未显示：下次出现时自然读到新值
+        Method uba = mUpdateBlur != null && mUpdateBlur.getDeclaringClass().isInstance(anim)
+                ? mUpdateBlur : findMethod(anim.getClass(), "updateBlurAppearance", boolean.class);
+        if (uba == null) {
+            applyStyle(v, styleFor(v.getResources().getConfiguration()));
+            return;
+        }
         visible.setBoolean(anim, false);
-        anim.getClass().getMethod("updateBlurAppearance", boolean.class).invoke(anim, true);
+        uba.invoke(anim, true);
+        v.invalidate();
     }
 
     private boolean applyStyle(View v, int style) {
         try {
             Object ok = setMaterial.invoke(v, style, contentType());
             if (Boolean.TRUE.equals(ok)) {
+                lastRadius = -1f;
                 applyFps(v);
                 if (style == STYLE_FOLDER) applyFolderRecipe(v);
                 else tuneEdgeLight(v);
@@ -812,17 +854,17 @@ public class ModuleEntry extends XposedModule {
     //   persist.land.island_glass_blur     模糊半径（0~1，越大越糊）
     //   persist.land.island_glass_refr     折射强度（像素位移量，0 关闭）
     //   persist.land.island_glass_refr_r   折射范围（px）
-    private Method mBlurRadius, mGlassCustom;
+    private Method mBlurRadius, mGlassCustom, mMaterialFps;
 
     private void tuneBlurRefraction(View v) {
         try {
-            float blur = Math.max(0f, Float.parseFloat(sysProp("persist.land.island_glass_blur", "0").trim()));
+            float blur = Math.max(0f, parseFloat("persist.land.island_glass_blur", 0f));
             if (blur >= 0) {
                 if (mBlurRadius == null) mBlurRadius = View.class.getMethod("setMaterialBlurRadius", float.class);
                 mBlurRadius.invoke(v, blur);
             }
-            float ri = Float.parseFloat(sysProp("persist.land.island_glass_refr", "-1").trim());
-            float rr = Float.parseFloat(sysProp("persist.land.island_glass_refr_r", "-1").trim());
+            float ri = parseFloat("persist.land.island_glass_refr", -1f);
+            float rr = parseFloat("persist.land.island_glass_refr_r", -1f);
             if (ri >= 0 || rr >= 0) {
                 if (ri < 0) ri = 120f;
                 if (rr < 0) rr = 32f;
@@ -838,10 +880,15 @@ public class ModuleEntry extends XposedModule {
     private void tuneEdgeLight(View v) {
         tuneBlurRefraction(v);
         try {
-            float intensity = Float.parseFloat(sysProp("persist.land.island_glass_light", "0.2").trim());
+            float intensity = parseFloat("persist.land.island_glass_light", 0.2f);
             if (intensity < 0) return;
-            float sat = Float.parseFloat(sysProp("persist.land.island_glass_light_sat", "0.8").trim());
-            int w = Integer.parseInt(sysProp("persist.land.island_glass_light_w", "2").trim());
+            float sat = parseFloat("persist.land.island_glass_light_sat", 0.8f);
+            int w;
+            try {
+                w = Integer.parseInt(sysProp("persist.land.island_glass_light_w", "2").trim());
+            } catch (NumberFormatException e) {
+                w = 2;
+            }
             if (mInnerLight == null) {
                 mInnerLight = View.class.getMethod("setGlassEffectInnerStrokeLight",
                         int.class, float.class, float.class, float.class, float.class, int.class, float.class);
@@ -875,14 +922,26 @@ public class ModuleEntry extends XposedModule {
             folderNight.put(v, night);
         }
         Class<?> f = float.class, i = int.class;
+        boolean prevRecipe = IN_RECIPE.get();
         IN_RECIPE.set(true);
         try {
-            float ri = Float.parseFloat(sysProp("persist.land.island_glass_refr", "-1").trim());
-            float rr = Float.parseFloat(sysProp("persist.land.island_glass_refr_r", "-1").trim());
-            tryInvoke(v, "setGlassEffectCustomized", new Class<?>[]{f, f}, ri >= 0 ? ri : 140f, rr >= 0 ? rr : 60f);
-            tryInvoke(v, "setGlassEffectInnerStrokeLight", new Class<?>[]{i, f, f, f, f, i, f},
-                    -1, 0.45f, 0f, 1f, 1f, 4, 0.4f);
-            float blur = Math.max(0f, Float.parseFloat(sysProp("persist.land.island_glass_blur", "0").trim()));
+            float ri = parseFloat("persist.land.island_glass_refr", -1f);
+            float rr = parseFloat("persist.land.island_glass_refr_r", -1f);
+            try {
+                if (mGlassCustom == null) mGlassCustom = View.class.getMethod("setGlassEffectCustomized", f, f);
+                mGlassCustom.invoke(v, ri >= 0 ? ri : 140f, rr >= 0 ? rr : 60f);
+            } catch (Throwable t) {
+                warn("setGlassEffectCustomized failed", t);
+            }
+            try {
+                if (mInnerLight == null) {
+                    mInnerLight = View.class.getMethod("setGlassEffectInnerStrokeLight", i, f, f, f, f, i, f);
+                }
+                mInnerLight.invoke(v, -1, 0.45f, 0f, 1f, 1f, 4, 0.4f);
+            } catch (Throwable t) {
+                warn("setGlassEffectInnerStrokeLight failed", t);
+            }
+            float blur = Math.max(0f, parseFloat("persist.land.island_glass_blur", 0f));
             if (mCustom13 == null) {
                 for (Method m : View.class.getMethods()) {
                     if (m.getName().equals("setMaterialCustomized") && m.getParameterCount() == 13) { mCustom13 = m; break; }
@@ -902,7 +961,7 @@ public class ModuleEntry extends XposedModule {
         } catch (Throwable t) {
             warn("folder recipe failed", t);
         } finally {
-            IN_RECIPE.set(false);
+            IN_RECIPE.set(prevRecipe);
         }
     }
 
@@ -917,18 +976,25 @@ public class ModuleEntry extends XposedModule {
         }
         if (fps <= 0) {
             android.view.Display d = v.getDisplay();
-            fps = d == null ? 120 : Math.round(d.getMode().getRefreshRate());
+            android.view.Display.Mode mode = d == null ? null : d.getMode();
+            fps = mode == null ? 120 : Math.round(mode.getRefreshRate());
         }
         fps = Math.max(30, Math.min(144, fps));
-        tryInvoke(v, "setMaterialFPS", new Class<?>[]{int.class}, fps);
+        try {
+            if (mMaterialFps == null) mMaterialFps = View.class.getMethod("setMaterialFPS", int.class);
+            mMaterialFps.invoke(v, fps);
+        } catch (Throwable t) {
+            warn("setMaterialFPS failed", t);
+        }
         if (DEBUG) diag("material fps=" + fps);
     }
 
-    private void tryInvoke(View v, String name, Class<?>[] types, Object... args) {
+    private static float parseFloat(String key, float def) {
         try {
-            View.class.getMethod(name, types).invoke(v, args);
+            float v = Float.parseFloat(sysProp(key, String.valueOf(def)).trim());
+            return Float.isFinite(v) ? v : def;
         } catch (Throwable t) {
-            warn(name + " failed", t);
+            return def;
         }
     }
 
@@ -1040,27 +1106,30 @@ public class ModuleEntry extends XposedModule {
     private void fixEffectLights(Object anim) {
         try {
             boolean blur = fBlurVisible.getBoolean(anim);
-            for (Field f : new Field[]{fSmallLight, fBigLight}) {
-                if (f == null) continue;
-                Object o = f.get(anim);
-                if (!(o instanceof View)) continue;
-                View v = (View) o;
-                if (blur) {
-                    if (!hiddenLight.containsKey(v)) {
-                        hiddenLight.put(v, v.getAlpha());
-                        diag("hide effect light " + entryName(v));
-                    }
-                    if (v.getAlpha() != 0f) v.setAlpha(0f);
-                } else {
-                    Float a = hiddenLight.remove(v);
-                    if (a != null) {
-                        v.setAlpha(a);
-                        diag("restore effect light " + entryName(v));
-                    }
-                }
-            }
+            fixLightField(anim, fSmallLight, blur);
+            fixLightField(anim, fBigLight, blur);
         } catch (Throwable t) {
             Log.w(TAG, "fixEffectLights failed", t);
+        }
+    }
+
+    private void fixLightField(Object anim, Field f, boolean blur) throws IllegalAccessException {
+        if (f == null) return;
+        Object o = f.get(anim);
+        if (!(o instanceof View)) return;
+        View v = (View) o;
+        if (blur) {
+            if (!hiddenLight.containsKey(v)) {
+                hiddenLight.put(v, v.getAlpha());
+                diag("hide effect light " + entryName(v));
+            }
+            if (v.getAlpha() != 0f) v.setAlpha(0f);
+        } else {
+            Float a = hiddenLight.remove(v);
+            if (a != null) {
+                v.setAlpha(a);
+                diag("restore effect light " + entryName(v));
+            }
         }
     }
 
@@ -1107,8 +1176,9 @@ public class ModuleEntry extends XposedModule {
             + "  return half4(c.rgb, m);\n"
             + "}\n";
     private android.graphics.RenderEffect unblackFx;
-    private final java.util.WeakHashMap<View, android.graphics.RenderEffect> theirFx = new java.util.WeakHashMap<>();
-    private boolean selfFx;
+    private final Map<View, android.graphics.RenderEffect> theirFx = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final ThreadLocal<Boolean> SELF_FX = ThreadLocal.withInitial(() -> false);
+    private volatile boolean fxHooked;
 
     private android.graphics.RenderEffect unblack() {
         if (unblackFx == null) {
@@ -1125,10 +1195,12 @@ public class ModuleEntry extends XposedModule {
 
     // 记录原版（光效 SDK 等）自己设置的 RenderEffect，我们的效果与之串联而不是覆盖
     private void installFxHook() {
+        if (fxHooked) return;
+        fxHooked = true;
         try {
             Method m = View.class.getMethod("setRenderEffect", android.graphics.RenderEffect.class);
             hook(m).setExceptionMode(ExceptionMode.DEFAULT).intercept(chain -> {
-                if (selfFx || !islandOn) return chain.proceed();
+                if (SELF_FX.get() || !islandOn) return chain.proceed();
                 View v = (View) chain.getThisObject();
                 android.graphics.RenderEffect e = (android.graphics.RenderEffect) chain.getArg(0);
                 if (e == null) theirFx.remove(v); else theirFx.put(v, e);
@@ -1140,7 +1212,7 @@ public class ModuleEntry extends XposedModule {
             warn("setRenderEffect hook failed", t);
         }
     }
-    private final java.util.WeakHashMap<View, Integer> keyed = new java.util.WeakHashMap<>();
+    private final Map<View, Integer> keyed = Collections.synchronizedMap(new WeakHashMap<>());
     private final java.util.WeakHashMap<View, Boolean> pagViews = new java.util.WeakHashMap<>();
     private long lastPagScan;
 
@@ -1154,8 +1226,10 @@ public class ModuleEntry extends XposedModule {
                 lastPagScan = now;
                 findPag((View) c, 0);
             }
-            for (View v : new java.util.ArrayList<>(pagViews.keySet())) {
-                if (v != null) setKey(v, blur);
+            if (!pagViews.isEmpty()) {
+                for (View v : new java.util.ArrayList<>(pagViews.keySet())) {
+                    if (v != null) setKey(v, blur);
+                }
             }
         } catch (Throwable t) {
             Log.w(TAG, "fixLumaKey failed", t);
@@ -1174,7 +1248,8 @@ public class ModuleEntry extends XposedModule {
     private void setKey(View v, boolean on) {
         boolean has = keyed.containsKey(v);
         if (on == has) return;
-        selfFx = true;
+        boolean prevSelf = SELF_FX.get();
+        SELF_FX.set(true);
         try {
             if (on) {
                 keyed.put(v, 0);
@@ -1187,7 +1262,7 @@ public class ModuleEntry extends XposedModule {
             keyed.remove(v);
             Log.w(TAG, "unblack failed on " + entryName(v), t);
         } finally {
-            selfFx = false;
+            SELF_FX.set(prevSelf);
         }
         v.invalidate();
         diag((on ? "unblack on " : "unblack off ") + v.getClass().getSimpleName() + " " + entryName(v));
