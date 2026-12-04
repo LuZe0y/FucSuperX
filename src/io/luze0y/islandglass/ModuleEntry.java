@@ -69,9 +69,10 @@ public class ModuleEntry extends XposedModule {
     private final Set<ClassLoader> hookedLoaders = Collections.newSetFromMap(new WeakHashMap<>());
 
     // ContainerAnimatorCommon 反射缓存
-    private Field fBlurVisible, fPaint, fMainCapsule;
-    private Method mSysNeedBlur;
+    private Field fBlurVisible, fPaint, fMainCapsule, fSubCapsule, fCapSub;
+    private Method mSysNeedBlur, mClearMaterial, mSetMaterialAlpha;
     private volatile Method mGetDisplayRect, mIsAppTransition;
+    private volatile int glassGen;
     private SystemGlass systemGlass;
     private volatile ClassLoader systemUiLoader;
 
@@ -364,8 +365,12 @@ public class ModuleEntry extends XposedModule {
             fBlurVisible = findField(cac, "mBlurVisible");
             fPaint = findField(cac, "mPaint");
             fMainCapsule = findField(cac, "mMainCapsule");
+            fSubCapsule = findField(cac, "mSubCapsule");
+            fCapSub = findField(cac, "mCapContentSub");
             fContainer = findField(cac, "mContainer");
             mSysNeedBlur = findMethod(cac, "isSystemNeedEnableBlur");
+            mClearMaterial = findMethod(View.class, "clearMaterial");
+            mSetMaterialAlpha = findMethod(View.class, "setMaterialAlpha", float.class);
             if (fBlurVisible == null || fPaint == null || fMainCapsule == null) {
                 warn("ContainerAnimatorCommon fields missing, capsule glass disabled", null);
                 return;
@@ -625,6 +630,12 @@ public class ModuleEntry extends XposedModule {
     private volatile Method mGetDisplayRadius, mSetRegion;
     private final RectF lastRegion = new RectF();
     private float lastRadius = -1f;
+    private View subGlassView;
+    private int subGlassStyle = Integer.MIN_VALUE;
+    private int subGlassGen = -1;
+    private final RectF lastSubRegion = new RectF();
+    private float lastSubRadius = -1f;
+    private float lastSubAlpha = -1f;
 
     private void ensureCapsuleMethods(Object cap) throws NoSuchMethodException {
         if (mGetDisplayRect == null) {
@@ -638,30 +649,143 @@ public class ModuleEntry extends XposedModule {
     /**
      * 应用收回原子岛（单胶囊）时，胶囊形状由 CapsuleInterpolatorAnimator 逐帧 setProp 驱动，
      * 不走弹簧回调，原版不会每帧 setMaterialRegion -> 玻璃区域停在旧值，表现为"透明胶囊先出现、玻璃后到"。
-     * 这里在每次绘制时比对实际显示区域，变化了就直接同步给材质。persist.land.island_glass_sync=0 可关闭。
+     * 这里在每次绘制时比对实际显示区域，变化了就直接同步给材质；双胶囊（state == 3）时同步副胶囊
+     * mCapContentSub 的独立液态玻璃材质。persist.land.island_glass_sync=0 可关闭主胶囊逐帧同步。
      */
     private void syncRegion(Object anim) {
         try {
-            if (!fBlurVisible.getBoolean(anim)) { lastRadius = -1f; return; }
-            if (!"1".equals(sysProp(PROP_SYNC, "1").trim())) return;
+            if (!fBlurVisible.getBoolean(anim)) {
+                lastRadius = -1f;
+                clearSubGlass();
+                return;
+            }
             Object cap = fMainCapsule.get(anim);
             Object c = fContainer == null ? null : fContainer.get(anim);
-            if (cap == null || c == null) return;
+            if (cap == null || !(c instanceof View)) {
+                clearSubGlass();
+                return;
+            }
             ensureCapsuleMethods(cap);
             if (mGetDisplayRadius == null) mGetDisplayRadius = cap.getClass().getMethod("getDisplayRadius");
-            if (mSetRegion == null) mSetRegion = c.getClass().getMethod("setMaterialRegion", RectF.class, float.class);
+            if (mSetRegion == null) mSetRegion = View.class.getMethod("setMaterialRegion", RectF.class, float.class);
             RectF r = (RectF) mGetDisplayRect.invoke(cap);
             float rad = (Float) mGetDisplayRadius.invoke(cap);
-            if (r == null || r.width() < 2f || r.height() < 2f) return;
-            if (r.equals(lastRegion) && rad == lastRadius) return;
-            lastRegion.set(r);
-            lastRadius = rad;
-            mSetRegion.invoke(c, new RectF(r), rad);
-            if (DEBUG) diag("syncRegion " + r.toShortString() + " r=" + rad
-                    + " trans=" + (mIsAppTransition == null ? "?" : mIsAppTransition.invoke(cap)));
+            if (r != null && r.width() >= 2f && r.height() >= 2f
+                    && "1".equals(sysProp(PROP_SYNC, "1").trim())
+                    && (!r.equals(lastRegion) || rad != lastRadius)) {
+                lastRegion.set(r);
+                lastRadius = rad;
+                mSetRegion.invoke(c, new RectF(r), rad);
+                if (DEBUG) diag("syncRegion " + r.toShortString() + " r=" + rad
+                        + " trans=" + (mIsAppTransition == null ? "?" : mIsAppTransition.invoke(cap)));
+            }
+            syncSubRegion(anim, (View) c, r);
         } catch (Throwable t) {
             Log.w(TAG, "syncRegion failed", t);
         }
+    }
+
+    /** 双胶囊态下副胶囊 mCapContentSub 与主胶囊分离，单独挂载同样式液态玻璃并随显隐清理。 */
+    private void syncSubRegion(Object anim, View container, RectF mainRect) {
+        try {
+            if (fSubCapsule == null || fCapSub == null || !islandOn || GlassPaint.dot) {
+                clearSubGlass();
+                return;
+            }
+            Object subCap = fSubCapsule.get(anim);
+            Object subObj = fCapSub.get(anim);
+            if (subCap == null || !(subObj instanceof View)) {
+                clearSubGlass();
+                return;
+            }
+            View subView = (View) subObj;
+            if (subView.getVisibility() != View.VISIBLE || subView.getWidth() < 2 || subView.getHeight() < 2) {
+                clearSubGlass();
+                return;
+            }
+            float alpha = subView.getAlpha();
+            if (alpha < 0.02f) {
+                clearSubGlass();
+                return;
+            }
+            ensureCapsuleMethods(subCap);
+            RectF subRect = (RectF) mGetDisplayRect.invoke(subCap);
+            if (subRect == null || subRect.width() < 2f || subRect.height() < 2f) {
+                clearSubGlass();
+                return;
+            }
+            boolean exposed = mainRect == null
+                    || subRect.left < mainRect.left - 2f
+                    || subRect.right > mainRect.right + 2f;
+            if (!exposed) {
+                clearSubGlass();
+                return;
+            }
+            int style = styleFor(container.getResources().getConfiguration());
+            int gen = glassGen;
+            if (subGlassView != subView) {
+                clearSubGlass();
+            }
+            if (subGlassView != subView || subGlassStyle != style || subGlassGen != gen) {
+                subView.setWillNotDraw(false);
+                if (!applySubStyle(subView, style)) {
+                    clearSubGlass();
+                    return;
+                }
+                subGlassView = subView;
+                subGlassStyle = style;
+                subGlassGen = gen;
+                lastSubRadius = -1f;
+                lastSubAlpha = -1f;
+            }
+            float w = subView.getWidth();
+            float h = subView.getHeight();
+            float rad = Math.min(w, h) / 2f;
+            if (lastSubRegion.left != 0f || lastSubRegion.top != 0f || lastSubRegion.right != w
+                    || lastSubRegion.bottom != h || lastSubRadius != rad) {
+                lastSubRegion.set(0f, 0f, w, h);
+                lastSubRadius = rad;
+                mSetRegion.invoke(subView, new RectF(0f, 0f, w, h), rad);
+                if (DEBUG) diag("syncSubRegion " + subRect.toShortString() + " r=" + rad);
+            }
+            if (mSetMaterialAlpha != null && Math.abs(alpha - lastSubAlpha) > 0.02f) {
+                lastSubAlpha = alpha;
+                mSetMaterialAlpha.invoke(subView, alpha);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "syncSubRegion failed", t);
+        }
+    }
+
+    private void clearSubGlass() {
+        View v = subGlassView;
+        subGlassView = null;
+        subGlassStyle = Integer.MIN_VALUE;
+        subGlassGen = -1;
+        lastSubRadius = -1f;
+        lastSubAlpha = -1f;
+        lastSubRegion.setEmpty();
+        if (v != null && mClearMaterial != null) {
+            try {
+                mClearMaterial.invoke(v);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private boolean applySubStyle(View v, int style) {
+        try {
+            Object ok = setMaterial.invoke(v, style, contentType());
+            if (Boolean.TRUE.equals(ok)) {
+                applyFps(v);
+                if (style == STYLE_FOLDER) applyFolderRecipe(v);
+                else tuneEdgeLight(v);
+                return true;
+            }
+        } catch (Throwable t) {
+            warn("sub setMaterial(" + style + ") failed", t);
+        }
+        return false;
     }
 
     private final int[] islLoc = new int[2];
@@ -824,6 +948,7 @@ public class ModuleEntry extends XposedModule {
             return;
         }
         visible.setBoolean(anim, false);
+        glassGen++;
         uba.invoke(anim, true);
         info("ui mode changed, reapply " + cur + " -> " + want);
     }
@@ -856,6 +981,7 @@ public class ModuleEntry extends XposedModule {
             return;
         }
         if (key == null || !key.startsWith("island_glass")) return;
+        glassGen++;
         View[] views;
         synchronized (applied) {
             views = applied.keySet().toArray(new View[0]);
@@ -1108,6 +1234,13 @@ public class ModuleEntry extends XposedModule {
     private final Map<View, Integer> savedRightPadR = Collections.synchronizedMap(new WeakHashMap<>());
     private volatile boolean wasAvoidShifted;
     private volatile int lastLeftWingW;
+    private volatile int lastLeftWingState;
+    private volatile int lastRightCap;
+    private volatile float lastMaxLeftSpan;
+    private volatile float lastCapPad;
+    private volatile float lastSubW;
+    private int lastRelayoutKey;
+    private int relayoutRetries;
 
     // 反射缓存（installLeftShiftHooks 一次性初始化）
     private Field fLsMainBounds, fLsSubBounds, fLsAlignToLeft, fLsCenterCutout, fLsCapsuleHeight,
@@ -1118,7 +1251,7 @@ public class ModuleEntry extends XposedModule {
     private Field fContentVisAmount;
     private Method mContentSetVisAmount;
     private Method mTdClear, mTdAdd, mIsDuringAppToIsland, mRequestContentUpdate;
-    private Field fTplSingleMaxHalfW, fTplCenterCutout, fTplAmbientState, fTplMainBean, fAmbientBaseState;
+    private Field fTplCenterCutout, fTplAmbientState, fAmbientBaseState;
     private Method mBeanGetId;
     private Field fNotifyListener, fNotifyAnim, fNotifyCtx, fAmbientReason;
     private Method mAnimGetFinalMain, mAnimGetMain, mListenerOnWidthChanged;
@@ -1136,6 +1269,9 @@ public class ModuleEntry extends XposedModule {
 
     private void refreshLeftShiftContainers() {
         if (processName == null || !processName.endsWith(":island")) return;
+        lastRelayoutKey = 0;
+        relayoutRetries = 0;
+        lastRightCap = 0;
         View[] views;
         synchronized (leftShiftContainers) {
             views = leftShiftContainers.toArray(new View[0]);
@@ -1166,11 +1302,17 @@ public class ModuleEntry extends XposedModule {
     }
 
     private static void relayoutWing(Object v) {
-        if (!(v instanceof View)) return;
-        View view = (View) v;
+        if (v instanceof View) relayoutSubtree((View) v, 0);
+    }
+
+    /** 递归标记模板子树（含 AtomMainIslandLeft/RightTemplate 及内部文本）强制重测，避免 View.measure 缓存跳过 onMeasure。 */
+    private static void relayoutSubtree(View view, int depth) {
+        if (view == null || depth > 5) return;
         if (view instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) view;
-            for (int i = 0, n = g.getChildCount(); i < n; i++) g.getChildAt(i).requestLayout();
+            for (int i = 0, n = g.getChildCount(); i < n; i++) {
+                relayoutSubtree(g.getChildAt(i), depth + 1);
+            }
         }
         view.requestLayout();
     }
@@ -1182,6 +1324,7 @@ public class ModuleEntry extends XposedModule {
 
         if (fContainer == null) fContainer = findField(cac, "mContainer");
         if (fMainCapsule == null) fMainCapsule = findField(cac, "mMainCapsule");
+        if (fCapSub == null) fCapSub = findField(cac, "mCapContentSub");
         fLsMainBounds = findField(cac, "mMainBounds");
         fLsSubBounds = findField(cac, "mSubBounds");
         fLsAlignToLeft = findField(cac, "mAlignToLeft");
@@ -1266,10 +1409,8 @@ public class ModuleEntry extends XposedModule {
         try {
             Class<?> leftTpl = Class.forName(LEFT_TPL_BASE, false, cl);
             Class<?> rightTpl = Class.forName(RIGHT_TPL_BASE, false, cl);
-            fTplSingleMaxHalfW = findField(leftTpl, "mSingleIslandMaxHalfWidth");
             fTplCenterCutout = findField(leftTpl, "mCenterCutout");
             fTplAmbientState = findField(leftTpl, "mIslandAmbientState");
-            fTplMainBean = findField(leftTpl, "mAtomIslandMainBean");
             Class<?> ambientCls = Class.forName(AMBIENT_STATE, false, cl);
             fAmbientBaseState = findField(ambientCls, "islandBaseState");
             fAmbientReason = findField(ambientCls, "reason");
@@ -1287,9 +1428,13 @@ public class ModuleEntry extends XposedModule {
                 int orig = (Integer) chain.getArg(0);
                 int adj = leftShiftPref ? tightenWingMeasureSpec(v, orig, true) : orig;
                 Object r = adj != orig ? chain.proceed(new Object[]{adj, chain.getArg(1)}) : chain.proceed();
-                if (leftShiftPref && isWingLeftShiftEligible(v)) {
+                int st = leftShiftPref ? wingLeftShiftState(v) : 0;
+                if (st != 0) {
                     int mw = v.getMeasuredWidth();
-                    if (mw > 0) lastLeftWingW = mw;
+                    if (mw > 0) {
+                        lastLeftWingW = mw;
+                        lastLeftWingState = st;
+                    }
                 }
                 return r;
             });
@@ -1299,7 +1444,7 @@ public class ModuleEntry extends XposedModule {
                     return chain.proceed();
                 }
                 View v = (View) chain.getThisObject();
-                boolean eligible = leftShiftPref && isWingLeftShiftEligible(v);
+                boolean eligible = leftShiftPref && wingLeftShiftState(v) != 0;
                 syncRightWingPadding(v, eligible);
                 if (!eligible) return chain.proceed();
                 int orig = (Integer) chain.getArg(0);
@@ -1364,7 +1509,7 @@ public class ModuleEntry extends XposedModule {
             animRightOnLeft.put(anim, Boolean.FALSE);
             return;
         }
-        if (state == 0 || state == 1) {
+        if (state == 0) {
             animRightOnLeft.put(anim, Boolean.FALSE);
             return;
         }
@@ -1372,7 +1517,6 @@ public class ModuleEntry extends XposedModule {
             // 展开大卡保持居中；保留之前的 rightOnLeft 标记让收起态右翼在淡出期间不跳回右侧
             return;
         }
-        if (state != 2 && state != 3) return;
         View c = (View) cObj;
         int containerW = c.getWidth();
         float anchorX = containerW / 2f;
@@ -1385,52 +1529,76 @@ public class ModuleEntry extends XposedModule {
         float minLeft = Math.max(fLsSidePadding.getInt(anim), Math.round(14f * density));
         float maxLeftSpan = Math.max(0f, camLeft - minLeft);
 
+        if (state == 1) {
+            // 过渡态同样锁定右侧端帽贴合摄像头，避免切换瞬间挤向摄像头右侧
+            fCbRight.setFloat(main, rightHalf);
+            fCbXOffset.setFloat(main, 0f);
+            animRightOnLeft.put(anim, Boolean.TRUE);
+            return;
+        }
+        if (state != 2 && state != 3) return;
+
         View leftV = (View) fLsCapLeft.get(anim);
         View rightV = (View) fLsCapRight.get(anim);
         float wL = leftV == null ? 0f : leftV.getWidth();
         float wR = rightV == null ? 0f : rightV.getWidth();
-        if (state == 2 && wL > 0f) lastLeftWingW = Math.round(wL);
         float capPad = fLsCapPadding.getInt(anim);
         float gap = leftShiftGap(wL, wR, capPad);
         float need = wL + gap + wR;
 
-        if (state == 2) {
-            if (need <= maxLeftSpan) {
-                fCbLeft.setFloat(main, Math.max(rightHalf, halfCutout + need));
-                fCbRight.setFloat(main, rightHalf);
-                fCbXOffset.setFloat(main, 0f);
-                fCbXOffset.setFloat(sub, 0f);
-                animRightOnLeft.put(anim, Boolean.TRUE);
-            } else {
-                // 超宽胶囊兜底（如充电）：不强塞左侧也不遮挖孔，打破对称膨胀
-                fCbLeft.setFloat(main, Math.max(rightHalf, Math.min(anchorX - minLeft, halfCutout + wL)));
-                fCbRight.setFloat(main, Math.max(rightHalf, halfCutout + wR));
-                fCbXOffset.setFloat(main, 0f);
-                fCbXOffset.setFloat(sub, 0f);
-                animRightOnLeft.put(anim, Boolean.FALSE);
-            }
-            return;
-        }
-
-        // state == 3（双岛态）
         float subL = fCbLeft.getFloat(sub);
         float subR = fCbRight.getFloat(sub);
         float subW = subL + subR;
-        if (subW + capPad + need <= maxLeftSpan) {
-            float mLeft = Math.max(rightHalf, halfCutout + need);
-            fCbLeft.setFloat(main, mLeft);
-            fCbRight.setFloat(main, rightHalf);
-            fCbXOffset.setFloat(main, 0f);
+        float availMain = state == 3 ? Math.max(0f, maxLeftSpan - subW - capPad) : maxLeftSpan;
+
+        lastMaxLeftSpan = maxLeftSpan;
+        if (capPad > 0f) lastCapPad = capPad;
+        if (subW > 0f) lastSubW = subW;
+        if (wL > 0f) {
+            lastLeftWingW = Math.round(wL);
+            lastLeftWingState = state;
+        }
+
+        // 单胶囊与系统双胶囊一律 100% 伸展在摄像头左侧，main.right 始终锁定贴合摄像头右侧半圆端帽，绝不回退到右侧
+        float clampedNeed = Math.min(need, availMain);
+        float mLeft = Math.max(rightHalf, halfCutout + clampedNeed);
+        fCbLeft.setFloat(main, mLeft);
+        fCbRight.setFloat(main, rightHalf);
+        fCbXOffset.setFloat(main, 0f);
+        if (state == 3) {
             fCbXOffset.setFloat(sub, -mLeft - capPad - subR);
-            animRightOnLeft.put(anim, Boolean.TRUE);
         } else {
-            float maxMainLeft = Math.max(rightHalf, anchorX - minLeft - capPad - subW);
-            float mLeft = Math.max(rightHalf, Math.min(maxMainLeft, halfCutout + wL));
-            fCbLeft.setFloat(main, mLeft);
-            fCbRight.setFloat(main, Math.max(rightHalf, halfCutout + wR));
-            fCbXOffset.setFloat(main, 0f);
-            fCbXOffset.setFloat(sub, -mLeft - capPad - subR);
-            animRightOnLeft.put(anim, Boolean.FALSE);
+            fCbXOffset.setFloat(sub, 0f);
+        }
+        animRightOnLeft.put(anim, Boolean.TRUE);
+
+        // 若单/双胶囊切换或左翼变更导致实测宽度超预算（或右翼可释放更多余量），触发一次闭环重测，让内部文本自然省略/跑马灯
+        boolean isLiveBounds = main == fLsMainBounds.get(anim);
+        if (isLiveBounds) {
+            boolean overflow = need > availMain + 1f;
+            boolean canExpandRight = !overflow && lastRightCap > 0 && wR > 0f
+                    && wR >= lastRightCap - 2f && (availMain - wL - gap) > lastRightCap + 10f;
+            if (overflow || canExpandRight) {
+                int key = state * 1000003 ^ Math.round(wL) * 31 ^ Math.round(wR) * 17 ^ Math.round(availMain);
+                if (key != lastRelayoutKey) {
+                    lastRelayoutKey = key;
+                    relayoutRetries = 0;
+                }
+                if (relayoutRetries < 2) {
+                    relayoutRetries++;
+                    c.post(() -> {
+                        try {
+                            requestWingRelayout(anim);
+                            Method req = mRequestContentUpdate;
+                            if (req == null) req = mRequestContentUpdate = findMethod(c.getClass(), "requestContentUpdate");
+                            if (req != null) req.invoke(c);
+                        } catch (Throwable ignored) {
+                        }
+                    });
+                }
+            } else {
+                relayoutRetries = 0;
+            }
         }
     }
 
@@ -1451,12 +1619,13 @@ public class ModuleEntry extends XposedModule {
         float anchorX = fCbAnchorX.getFloat(disp);
         if (anchorX <= 0f) anchorX = c.getWidth() / 2f;
         float halfCutout = fLsCenterCutout.getInt(anim) / 2f;
+        if (halfCutout <= 0f) halfCutout = fLsCapsuleHeight.getInt(anim) / 2f;
         float camLeft = anchorX + fCbXOffset.getFloat(disp) - halfCutout;
         float leftB = (Float) mCbGetLeftBounds.invoke(disp);
         float wL = leftV.getWidth();
         float wR = rightV.getWidth();
         float gap = leftShiftGap(wL, wR, fLsCapPadding.getInt(anim));
-        // 严防动画缩入时右翼越过 camLeft 踩到摄像头挖孔
+        // 严防动画缩入或重测前一帧右翼越过 camLeft 踩到摄像头挖孔
         float rEdge = Math.min(camLeft, leftB + wL + gap + wR);
         rightV.setTranslationX(rEdge - c.getWidth());
         float leftVis = fContentVisAmount.getFloat(leftV);
@@ -1479,12 +1648,24 @@ public class ModuleEntry extends XposedModule {
         }
     }
 
+    private int getCurrentIslandState() {
+        try {
+            if (mScGetInstance != null && mScGetState != null) {
+                Object sc = mScGetInstance.invoke(null);
+                if (sc != null) {
+                    Object st = mScGetState.invoke(sc);
+                    if (st instanceof Integer) return (Integer) st;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
     private void updateLeftShiftTouchRect(Object anim) throws Throwable {
         if (!Boolean.TRUE.equals(animRightOnLeft.get(anim))) return;
-        if (mScGetInstance != null && mScGetState != null) {
-            Object sc = mScGetInstance.invoke(null);
-            if (sc != null && Integer.valueOf(4).equals(mScGetState.invoke(sc))) return;
-        }
+        int curState = getCurrentIslandState();
+        if (curState == 4) return;
         if (fLsTouchDelegates == null) return;
         Object td = fLsTouchDelegates.get(anim);
         Object mainBounds = fLsMainBounds.get(anim);
@@ -1517,6 +1698,19 @@ public class ModuleEntry extends XposedModule {
         Rect rectRight = new Rect(split, 0, rightB, rightV.getHeight());
         mTdAdd.invoke(td, new TouchDelegate(rectRight, rightV));
         mTdAdd.invoke(td, new TouchDelegate(rectLeft, leftV));
+        if (curState == 3 && fLsSubBounds != null && fCapSub != null) {
+            Object subBounds = fLsSubBounds.get(anim);
+            Object subObj = fCapSub.get(anim);
+            if (subBounds != null && subObj instanceof View) {
+                View subV = (View) subObj;
+                float subXOff = fCbXOffset.getFloat(subBounds);
+                int subL = Math.round(anchorX + subXOff - fCbLeft.getFloat(subBounds));
+                int subR = Math.round(anchorX + subXOff + fCbRight.getFloat(subBounds));
+                if (subR > subL && subV.getHeight() > 0) {
+                    mTdAdd.invoke(td, new TouchDelegate(new Rect(subL, 0, subR, subV.getHeight()), subV));
+                }
+            }
+        }
         c.setTouchDelegate((TouchDelegate) td);
     }
 
@@ -1524,24 +1718,18 @@ public class ModuleEntry extends XposedModule {
         return (wL > 0f && wR > 0f) ? Math.round(capPad * 0.55f) : 0f;
     }
 
-    private boolean isWingLeftShiftEligible(View v) {
+    /** 竖屏 LTR 且处于单胶囊（2）或系统双胶囊（3）态时返回状态码，其余返回 0。 */
+    private int wingLeftShiftState(View v) {
         try {
-            if (fTplAmbientState == null || fAmbientBaseState == null || fTplCenterCutout == null) return false;
-            if (v.getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT) return false;
-            if (v.getLayoutDirection() != View.LAYOUT_DIRECTION_LTR) return false;
+            if (fTplAmbientState == null || fAmbientBaseState == null || fTplCenterCutout == null) return 0;
+            if (v.getResources().getConfiguration().orientation != Configuration.ORIENTATION_PORTRAIT) return 0;
+            if (v.getLayoutDirection() != View.LAYOUT_DIRECTION_LTR) return 0;
             Object amb = fTplAmbientState.get(v);
-            if (amb == null || fAmbientBaseState.getInt(amb) != 2) return false;
-            if (fTplMainBean != null) {
-                Object bean = fTplMainBean.get(v);
-                if (bean != null) {
-                    if (mBeanGetId == null) mBeanGetId = findMethod(bean.getClass(), "getId");
-                    Object id = mBeanGetId == null ? null : mBeanGetId.invoke(bean);
-                    if ("battery_charging".equals(id) || "battery_low".equals(id)) return false;
-                }
-            }
-            return true;
+            if (amb == null) return 0;
+            int st = fAmbientBaseState.getInt(amb);
+            return (st == 2 || st == 3) ? st : 0;
         } catch (Throwable ignored) {
-            return false;
+            return 0;
         }
     }
 
@@ -1564,39 +1752,41 @@ public class ModuleEntry extends XposedModule {
 
     private int tightenWingMeasureSpec(View v, int wSpec, boolean isLeftWing) {
         try {
-            if (!isWingLeftShiftEligible(v)) return wSpec;
+            int st = wingLeftShiftState(v);
+            if (st == 0) return wSpec;
             int screenW = v.getResources().getDisplayMetrics().widthPixels;
             int cutout = fTplCenterCutout.getInt(v);
             float density = v.getResources().getDisplayMetrics().density;
             float camLeft = screenW / 2f - cutout / 2f;
-            float minLeft = Math.round(16f * density);
-            float maxLeftSpan = Math.max(0f, camLeft - minLeft);
+            float minLeft = Math.round(14f * density);
+            float maxLeftSpan = lastMaxLeftSpan > 0f ? lastMaxLeftSpan : Math.max(0f, camLeft - minLeft);
+            float capPad = lastCapPad > 0f ? lastCapPad : Math.round(6f * density);
+            float subW = lastSubW > 0f ? lastSubW : Math.round(32f * density);
+            float availMain = st == 3 ? Math.max(0f, maxLeftSpan - subW - capPad) : maxLeftSpan;
+            int gapReserve = Math.round(capPad * 0.55f);
+            int usable = Math.max(0, (int) Math.floor(availMain) - gapReserve);
+            if (usable <= 0) return wSpec;
+
+            int leftCap = (int) (usable * (st == 3 ? 0.46f : 0.49f));
             int limit;
             if (isLeftWing) {
-                // 左翼上限 0.49（~257px，完整容纳多通知双图标+数量徽标 ~237px）
-                limit = (int) (maxLeftSpan * 0.49f);
+                // 单胶囊上限 0.49（~254px，完整容纳多通知双图标+徽标），双胶囊上限 0.46（~178px）
+                limit = leftCap;
             } else {
-                // 右翼按左翼实测宽度动态放宽（保底 0.48，最高 0.56），充分利用左侧余量且严格不超 maxLeftSpan
-                int baseRight = (int) (maxLeftSpan * 0.48f);
-                int gapReserve = Math.round(4.5f * density);
-                int leftW = lastLeftWingW;
-                if (leftW > 0) {
-                    int avail = (int) (maxLeftSpan - leftW - gapReserve);
-                    limit = Math.max(baseRight, Math.min((int) (maxLeftSpan * 0.56f), avail));
-                } else {
-                    limit = baseRight;
-                }
+                // 右翼严格按剩余空间 usable - min(wL, leftCap) 动态分配，保证单/双胶囊永不超预算
+                int leftW = (lastLeftWingState == st && lastLeftWingW > 0)
+                        ? Math.min(lastLeftWingW, leftCap) : leftCap;
+                limit = Math.max(0, usable - leftW);
+                lastRightCap = limit;
             }
-            int maxHalf = fTplSingleMaxHalfW == null ? 0 : fTplSingleMaxHalfW.getInt(v);
-            int cap = maxHalf > 0 ? Math.min(maxHalf, limit) : limit;
-            if (cap <= 0) return wSpec;
+            if (limit <= 0) return wSpec;
             int mode = View.MeasureSpec.getMode(wSpec);
             int size = View.MeasureSpec.getSize(wSpec);
             if (mode == View.MeasureSpec.UNSPECIFIED) {
-                return View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST);
+                return View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST);
             }
-            if (size > cap) {
-                return View.MeasureSpec.makeMeasureSpec(cap, mode);
+            if (size > limit) {
+                return View.MeasureSpec.makeMeasureSpec(limit, mode);
             }
         } catch (Throwable ignored) {
         }
