@@ -28,6 +28,7 @@ final class StatusBarPage extends LinearLayout {
 
     private final SettingsActivity ui;
     private final int titleColor, secondaryColor, accent, surface;
+    private final TextView signalStackSummary;
     private final LinearLayout controls;
     private Card customControls, signalControls, centerControls, readoutSize, glassControls;
     private Options styles, forms, scenes;
@@ -49,6 +50,14 @@ final class StatusBarPage extends LinearLayout {
         ui.heading(this, I18n.t("总开关"), hasPack);
         Card master = ui.card(this);
         master.toggle(I18n.t("启用状态栏自定义"), I18n.t("自定义顶部图标、读数与玻璃背景"), KEY_PREFIX, "1");
+
+        ui.heading(this, I18n.t("原生状态栏"), true);
+        Card nativeCard = ui.card(this);
+        signalStackSummary = nativeCard.toggle(
+                I18n.t("双卡信号堆叠"),
+                "",
+                SbSignalStack.PROP_ON,
+                "0");
 
         controls = new LinearLayout(ui);
         controls.setOrientation(VERTICAL);
@@ -171,6 +180,12 @@ final class StatusBarPage extends LinearLayout {
 
     void refresh() {
         boolean enabled = flag("", true);
+        boolean keyguard = flag("_keyguard", false);
+        signalStackSummary.setText(!enabled
+                ? I18n.t("双卡信号上下合并为一个图标，单卡保持原样")
+                : keyguard
+                        ? I18n.t("关闭自定义状态栏或锁屏同步后生效")
+                        : I18n.t("当前仅在锁屏生效，顶栏由自定义状态栏接管"));
         controls.setVisibility(enabled ? VISIBLE : GONE);
         if (!enabled) return;
 

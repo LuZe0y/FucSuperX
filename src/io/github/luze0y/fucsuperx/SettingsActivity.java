@@ -259,7 +259,7 @@ public class SettingsActivity extends Activity {
 
     boolean setSetting(String key, String value) {
         if (!Prop.set(key, value)) return false;
-        if (statusBarPage != null && key.startsWith(StatusBarPage.KEY_PREFIX)) statusBarPage.refresh();
+        if (statusBarPage != null && key.startsWith("persist.land.sb_")) statusBarPage.refresh();
         return true;
     }
 
@@ -1732,12 +1732,12 @@ public class SettingsActivity extends Activity {
             return summaryView;
         }
 
-        void toggle(String title, String summary, String key, String def) {
-            toggle(title, summary, key, def, null);
+        TextView toggle(String title, String summary, String key, String def) {
+            return toggle(title, summary, key, def, null);
         }
 
-        void toggle(String title, String summary, String key, String def, java.util.function.Consumer<Boolean> onChanged) {
-            toggle(title, summary, () -> flag(key, def), on -> {
+        TextView toggle(String title, String summary, String key, String def, java.util.function.Consumer<Boolean> onChanged) {
+            return toggle(title, summary, () -> flag(key, def), on -> {
                 if (!setSetting(key, on ? "1" : "0")) return false;
                 if (onChanged != null) onChanged.accept(on);
                 return true;
@@ -1745,11 +1745,11 @@ public class SettingsActivity extends Activity {
         }
 
         /** 开关行：读写由调用方提供（如模块界面本地设置），写入失败时开关弹回。 */
-        void toggle(String title, String summary, java.util.function.BooleanSupplier get,
-                    java.util.function.Predicate<Boolean> set) {
+        TextView toggle(String title, String summary, java.util.function.BooleanSupplier get,
+                        java.util.function.Predicate<Boolean> set) {
             Switch sw = new Switch(getContext());
             sw.setChecked(get.getAsBoolean(), false);
-            row(title, summary, sw, v -> {
+            return row(title, summary, sw, v -> {
                 boolean on = !sw.checked;
                 sw.setChecked(on, true); // 先动画，写入失败再弹回
                 if (!set.test(on)) {

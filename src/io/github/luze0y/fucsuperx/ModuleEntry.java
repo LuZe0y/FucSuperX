@@ -176,6 +176,11 @@ public class ModuleEntry extends XposedModule {
             } catch (Throwable t) {
                 error("sb capsule install failed", t);
             }
+            try {
+                new SbSignalStack(this).install(param.getClassLoader()); // 原生状态栏双卡信号上下堆叠
+            } catch (Throwable t) {
+                error("sb signal stack install failed", t);
+            }
         }
         if (UpdaterHook.PKG.equals(param.getPackageName()) && param.isFirstPackage()) {
             try {

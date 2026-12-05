@@ -19,6 +19,16 @@ final class I18nSub {
                 "Tap the value next to a slider to reset. Changes apply immediately without root.");
         put(m, "写入失败：未连接 LSPosed 服务", "Save failed: LSPosed service not connected");
 
+        // 原生状态栏
+        put(m, "原生状态栏", "Native Status Bar");
+        put(m, "双卡信号堆叠", "Stacked Dual-SIM Signal");
+        put(m, "双卡信号上下合并为一个图标，单卡保持原样",
+                "Stack dual-SIM signal bars into one icon; single SIM unchanged");
+        put(m, "当前仅在锁屏生效，顶栏由自定义状态栏接管",
+                "Active on lock screen only; top bar uses custom status bar");
+        put(m, "关闭自定义状态栏或锁屏同步后生效",
+                "Turn off custom status bar or lock screen sync to use");
+
         // 图标与样式
         put(m, "图标与样式", "Icons & Style");
         put(m, "实时预览", "Live preview");
