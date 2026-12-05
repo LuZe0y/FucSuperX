@@ -1,6 +1,6 @@
 # FucSuperX 架构图（v2.3）
 
-包名 `io.luze0y.islandglass`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），只适配 OriginOS 7。
+包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），只适配 OriginOS 7。
 
 ## 1. 总览：进程与组件
 
@@ -27,7 +27,7 @@ flowchart LR
     subgraph P3["com.android.settings"]
         SET["设置首页<br/>dashboard.a / h0 / Tile"]
     end
-    subgraph P4["io.luze0y.islandglass"]
+    subgraph P4["io.github.luze0y.fucsuperx"]
         UI["模块界面进程"]
     end
 

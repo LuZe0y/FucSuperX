@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      sync_lsposed:
+        description: '同步发布到 LSPosed 官方仓库 (Xposed-Modules-Repo/io.github.luze0y.fucsuperx)'
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -47,8 +52,14 @@ jobs:
       - name: Name APK with version
         id: ver
         run: |
-          v=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
+          v=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | tr -d '\r')
+          c=$(sed -n 's/.*android:versionCode="\([^"]*\)".*/\1/p' AndroidManifest.xml | tr -d '\r')
+          if [ -z "$v" ] || [ -z "$c" ]; then
+            echo "::error::无法从 AndroidManifest.xml 解析 versionCode/versionName"
+            exit 1
+          fi
           echo "name=$v" >> "$GITHUB_OUTPUT"
+          echo "code=$c" >> "$GITHUB_OUTPUT"
           cp build/FucSuperX.apk "build/FucSuperX-$v.apk"
 
       - uses: actions/upload-artifact@v7
@@ -70,3 +81,102 @@ jobs:
           files: build/FucSuperX-*.apk
           body_path: ${{ runner.temp }}/notes.md
           generate_release_notes: true
+
+      - name: Sync to LSPosed Repo
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.sync_lsposed != false)
+        env:
+          LSP_REPO: Xposed-Modules-Repo/io.github.luze0y.fucsuperx
+          GH_TOKEN: ${{ secrets.LSP_REPO_TOKEN }}
+          SOURCE_GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ steps.ver.outputs.code }}
+          VERSION_NAME: ${{ steps.ver.outputs.name }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::未配置 secrets.LSP_REPO_TOKEN，跳过同步到 ${LSP_REPO}"
+            exit 0
+          fi
+
+          if [ -z "${KEYSTORE_PATH:-}" ]; then
+            echo "::warning::未配置正式签名 Secrets，跳过同步到 ${LSP_REPO}，避免上传临时签名 APK"
+            exit 0
+          fi
+
+          LSP_TAG="${VERSION_CODE}-${VERSION_NAME}"
+          APK_PATH="build/FucSuperX-${VERSION_NAME}.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::未找到构建产物 ${APK_PATH}"
+            exit 1
+          fi
+
+          AUTH_B64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::${AUTH_B64}"
+          AUTH_HEADER="AUTHORIZATION: basic ${AUTH_B64}"
+
+          LSP_DIR="$RUNNER_TEMP/lsp-repo"
+          rm -rf "$LSP_DIR"
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+            clone --depth 1 "https://github.com/${LSP_REPO}.git" "$LSP_DIR"
+          if git -C "$LSP_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
+            DEFAULT_BRANCH=$(git -C "$LSP_DIR" symbolic-ref --short HEAD 2>/dev/null || echo main)
+            git -C "$LSP_DIR" checkout -B "$DEFAULT_BRANCH"
+          else
+            DEFAULT_BRANCH="main"
+            git -C "$LSP_DIR" checkout -B "$DEFAULT_BRANCH"
+          fi
+
+          # 仅同步元数据文件（README.md 与 SUMMARY），严禁推送源码
+          {
+            printf '> 源代码与问题反馈 / Source & Issues: [LuZe0y/FucSuperX](https://github.com/LuZe0y/FucSuperX)\n\n'
+            sed \
+              -e 's|(LICENSE)|(https://github.com/LuZe0y/FucSuperX/blob/main/LICENSE)|g' \
+              -e 's|(.github/workflows/build.yml)|(https://github.com/LuZe0y/FucSuperX/blob/main/.github/workflows/build.yml)|g' \
+              -e 's|(docs/ARCHITECTURE.md)|(https://github.com/LuZe0y/FucSuperX/blob/main/docs/ARCHITECTURE.md)|g' \
+              README.md
+          } > "$LSP_DIR/README.md"
+          printf '%s\n' 'OriginOS 7 液态玻璃、原子岛与通知中心模块' > "$LSP_DIR/SUMMARY"
+
+          git -C "$LSP_DIR" config user.name "github-actions[bot]"
+          git -C "$LSP_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$LSP_DIR" add README.md SUMMARY
+          if ! git -C "$LSP_DIR" diff --cached --quiet; then
+            git -C "$LSP_DIR" commit -m "chore: sync metadata for v${VERSION_NAME}"
+            git -C "$LSP_DIR" -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+              push -u origin "$DEFAULT_BRANCH"
+          else
+            echo "元数据无变化，跳过提交"
+          fi
+
+          # 复用本仓库 Release 更新日志（兼容 tag 发版与 workflow_dispatch 补同步）
+          SOURCE_TAG="$GITHUB_REF_NAME"
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            SOURCE_TAG="v${VERSION_NAME}"
+          fi
+          NOTES_FILE="$RUNNER_TEMP/lsp-notes.md"
+          : > "$NOTES_FILE"
+          GH_TOKEN="$SOURCE_GH_TOKEN" gh release view "$SOURCE_TAG" \
+            --repo "$GITHUB_REPOSITORY" --json body --jq '.body' > "$NOTES_FILE" 2>/dev/null || true
+          if [ -z "$(tr -d '[:space:]' < "$NOTES_FILE")" ] && [ -s "$RUNNER_TEMP/notes.md" ]; then
+            cp "$RUNNER_TEMP/notes.md" "$NOTES_FILE"
+          fi
+          if [ -z "$(tr -d '[:space:]' < "$NOTES_FILE")" ]; then
+            printf 'FucSuperX %s\n\n完整更新日志请查看：https://github.com/%s/releases/tag/%s\n' \
+              "$VERSION_NAME" "$GITHUB_REPOSITORY" "$SOURCE_TAG" > "$NOTES_FILE"
+          fi
+
+          if gh release view "$LSP_TAG" --repo "$LSP_REPO" >/dev/null 2>&1; then
+            gh release edit "$LSP_TAG" \
+              --repo "$LSP_REPO" \
+              --title "FucSuperX ${VERSION_NAME}" \
+              --notes-file "$NOTES_FILE"
+            gh release upload "$LSP_TAG" "$APK_PATH" \
+              --repo "$LSP_REPO" \
+              --clobber
+          else
+            gh release create "$LSP_TAG" "$APK_PATH" \
+              --repo "$LSP_REPO" \
+              --target "$DEFAULT_BRANCH" \
+              --title "FucSuperX ${VERSION_NAME}" \
+              --notes-file "$NOTES_FILE"
+          fi

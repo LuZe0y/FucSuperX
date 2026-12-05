@@ -1,0 +1,121 @@
+package io.github.luze0y.fucsuperx;
+
+import java.util.Map;
+
+/** 状态栏子页与设置首页入口的英文译文表。 */
+final class I18nSub {
+    private I18nSub() {
+    }
+
+    static void register(Map<String, String> m) {
+        // 设置首页入口
+        put(m, "模块设置", "Module settings");
+
+        // 总开关与底部提示
+        put(m, "总开关", "Master");
+        put(m, "启用状态栏自定义", "Custom status bar");
+        put(m, "自定义顶部图标、读数与玻璃背景", "Customize icons, readouts, and glass background");
+        put(m, "点按滑块右侧数值可恢复默认。修改即时生效，无需 root。",
+                "Tap the value next to a slider to reset. Changes apply immediately without root.");
+        put(m, "写入失败：未连接 LSPosed 服务", "Save failed: LSPosed service not connected");
+
+        // 图标与样式
+        put(m, "图标与样式", "Icons & Style");
+        put(m, "实时预览", "Live preview");
+        put(m, "状态栏效果预览", "Status bar preview");
+        put(m, "双 WLAN", "Dual Wi-Fi");
+        put(m, "5G 快充", "5G · Fast");
+        put(m, "飞行模式", "Airplane");
+
+        put(m, "图标样式", "Icon style");
+        put(m, "圆环", "Ring");
+        put(m, "三层环", "Triple");
+        put(m, "双侧点", "Side Dots");
+        put(m, "自定义", "Custom");
+
+        put(m, "外圈显示电量，下方显示双卡信号", "Battery on outer ring, dual-SIM signals below");
+        put(m, "两圈内环分别显示双卡信号", "Two inner rings show dual-SIM signals");
+        put(m, "双卡信号分列圆环左右", "Dual-SIM signals placed on both sides");
+        put(m, "左右排布图标，底边可放信号点", "Icons side by side, with optional signal dots at bottom");
+        put(m, "选择外形并指定上、中、下槽位图标", "Pick a shape and assign top, middle, and bottom slots");
+
+        put(m, "外形", "Shape");
+        put(m, "胶囊", "Capsule");
+        put(m, "正方形", "Square");
+        put(m, "环外信号", "Outside");
+
+        put(m, "上方图标", "Top icon");
+        put(m, "中间图标", "Middle icon");
+        put(m, "下方图标", "Bottom icon");
+        put(m, "右侧图标", "Right icon");
+        put(m, "左侧图标", "Left icon");
+
+        put(m, "留空", "Empty");
+        put(m, "电量数字", "Battery %");
+        put(m, "电量与闪电", "Battery & Bolt");
+        put(m, "自动网络", "Auto Network");
+        put(m, "主 Wi-Fi", "Primary Wi-Fi");
+        put(m, "副 Wi-Fi", "Secondary Wi-Fi");
+        put(m, "网络制式", "Network Type");
+        put(m, "卡 1 信号", "SIM 1 Signal");
+        put(m, "卡 2 信号", "SIM 2 Signal");
+        put(m, "充电闪电", "Charging Bolt");
+
+        // 外观与大小
+        put(m, "外观与大小", "Appearance & Size");
+        put(m, "图标大小", "Icon size");
+        put(m, "电量环粗细", "Battery ring thickness");
+        put(m, "倍数", "Multiplier");
+        put(m, "信号粗细", "Signal thickness");
+        put(m, "按电量着色", "Battery status colors");
+        put(m, "充电绿、省电黄、20% 以下红", "Green charging, yellow power save, red under 20%");
+
+        // 显示与对齐
+        put(m, "显示与对齐", "Display & Alignment");
+        put(m, "双 Wi-Fi 图标", "Dual Wi-Fi icon");
+        put(m, "双 WLAN 连接时显示副 Wi-Fi", "Show secondary Wi-Fi when Dual WLAN is active");
+        put(m, "应用于锁屏状态栏", "Apply to lock screen");
+        put(m, "同步当前图标样式到锁屏", "Sync current icon style to the lock screen");
+        put(m, "锚定中轴", "Center anchor");
+        put(m, "与左右原生图标垂直居中对齐", "Vertically align with native status bar icons");
+        put(m, "垂直微调", "Vertical offset");
+        put(m, "dp，正数下移、负数上移", "dp; positive moves down, negative moves up");
+
+        // 时间与读数
+        put(m, "时间与读数", "Time & Readouts");
+        put(m, "时间移至右侧", "Move clock to right");
+        put(m, "隐藏左侧时钟，显示在图标旁", "Hide left clock and show it next to the icon");
+        put(m, "网速", "Network speed");
+        put(m, "上下行合计", "Combined upload and download");
+        put(m, "电池温度", "Battery temperature");
+        put(m, "文字大小", "Text size");
+
+        // 液态玻璃背景
+        put(m, "液态玻璃背景", "Liquid Glass Background");
+        put(m, "显示玻璃背景", "Show glass background");
+        put(m, "在状态栏下方叠加玻璃胶囊", "Overlay a glass capsule behind the status bar");
+        put(m, "尺寸与底色", "Size & Tone");
+        put(m, "背景高度", "Background height");
+        put(m, "dp，不超过状态栏高度", "dp, up to status bar height");
+        put(m, "底色", "Tone");
+        put(m, "跟随", "Auto");
+        put(m, "深色", "Dark");
+        put(m, "浅色", "Light");
+        put(m, "底色浓度", "Tint strength");
+        put(m, "整体不透明度", "Overall opacity");
+        put(m, "模糊与饱和度", "Blur & Saturation");
+        put(m, "模糊半径", "Blur radius");
+        put(m, "饱和度", "Saturation");
+        put(m, "折射", "Refraction");
+        put(m, "强度", "Intensity");
+        put(m, "0 为关闭", "0 disables");
+        put(m, "范围", "Range");
+        put(m, "距边缘像素", "Pixels from edge");
+        put(m, "边缘高光", "Edge Highlight");
+        put(m, "宽度", "Width");
+    }
+
+    private static void put(Map<String, String> m, String zh, String en) {
+        m.putIfAbsent(zh, en);
+    }
+}
