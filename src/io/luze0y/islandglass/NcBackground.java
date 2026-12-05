@@ -15,6 +15,7 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewTreeObserver;
@@ -48,7 +49,8 @@ final class NcBackground {
     private static final int BACKDROP_NONE = 0;
     private static final int BACKDROP_FULL = 1;
     private static final int BACKDROP_BLEND = 2;
-    private static final long CC_HANDOFF_DELAY_MS = 34L;
+    private static final long CC_HANDOFF_TIMEOUT_MS = 120L;
+    private static final long CC_HANDOFF_FADE_MS = 48L;
 
     private record Source(String mode, String image) {
         static Source read() {
@@ -81,6 +83,17 @@ final class NcBackground {
     private Field notiSlideStateField;
     private Field superQsSlideStateField;
     private Method bgUpdateAlphaMethod;
+    private Method bgMaxBlurRadiusMethod;
+    private Method viewGetBlurGeometryMethod;
+    private Field blurGeoRadiusField;
+    private Field blurGeoStyleField;
+    private Field blurGeoUseNpuField;
+    private Field blurGeoDarkenField;
+    private Method getSupportNpuBlurMethod;
+    private Field npuBlurRadiusGainField;
+    private Method getPerformanceLevelMethod;
+    private boolean npuObserved;
+    private boolean lastObservedUseNpu;
     private NcGlassBackdrop glassBackdrop;
     private PanelDarkGlass darkGlass;
     private volatile int request;
@@ -88,7 +101,8 @@ final class NcBackground {
     private boolean loading, listening, syncControlCenter;
     private boolean horizonSwitching, verticalSwitching;
     private boolean horizonEnding, horizonEndToNc;
-    private boolean ccHandoffPending;
+    private boolean ccHandoffPending, ccHandoffFading;
+    private long ccHandoffFadeStartMs;
     private int horizonMode = HORIZON_NONE;
     private float horizonNcFraction = 1f;
     private boolean systemBgSuppressed, systemBgActive, replayingSystemBg;
@@ -100,10 +114,32 @@ final class NcBackground {
     private final Runnable wallpaperRefresh = () -> {
         if (portrait && NcBackgroundImage.WALLPAPER.equals(source.mode())) load(true);
     };
-    private final Runnable ccHandoffFinish = () -> {
-        ccHandoffPending = false;
-        if (glassBackdrop != null) glassBackdrop.resetTransition();
-        if (portrait) show();
+    private final Runnable ccHandoffFadeStep = new Runnable() {
+        @Override public void run() {
+            if (!ccHandoffPending || !ccHandoffFading) return;
+            BackgroundLayer image = layer.get();
+            if (image == null || !portrait || page != CONTROL_CENTER || syncControlCenter) {
+                finishCcHandoff();
+                return;
+            }
+            long elapsed = SystemClock.uptimeMillis() - ccHandoffFadeStartMs;
+            if (elapsed >= CC_HANDOFF_FADE_MS) {
+                finishCcHandoff();
+                return;
+            }
+            float t = elapsed / (float) CC_HANDOFF_FADE_MS;
+            float smooth = t * t * (3f - 2f * t);
+            image.setAlpha(Math.max(0f, 1f - smooth));
+            image.postOnAnimation(this);
+        }
+    };
+    private final Runnable ccHandoffBeginFade = this::beginCcHandoffFade;
+    private final Runnable ccHandoffNotifyNativeReady = () -> main.post(ccHandoffBeginFade);
+    private final Runnable ccHandoffTimeout = () -> {
+        if (!ccHandoffPending) return;
+        BackgroundLayer image = layer.get();
+        if (image != null) image.clearBackdrop();
+        beginCcHandoffFade();
     };
     private final ViewTreeObserver.OnPreDrawListener switchPreDraw = () -> {
         if (isCrossPanelHorizontalSwitching() && !syncControlCenter && progress > 0f) {
@@ -363,9 +399,16 @@ final class NcBackground {
                         }
                     }
                     updateSwitchWatcher();
-                    // 先把自定义底图落位到最终不透明度，再按新状态抑制或恢复原生背景，避免首尾帧闪灰。
-                    if (portrait) show();
-                    syncSystemBg();
+                    if (ccHandoffPending) {
+                        // 先唤醒原生 VivoDynamicBlurBg（此时 NcGlassBackdrop 仍兜底 ccThumb，零磁贴断档），
+                        // 再进入原生首帧就绪等待态，待真实 NPU HardwareBuffer 提交后无感淡出底图。
+                        syncSystemBg();
+                        if (portrait) show();
+                    } else {
+                        // 先把自定义底图落位到最终不透明度，再按新状态抑制或恢复原生背景，避免首尾帧闪灰。
+                        if (portrait) show();
+                        syncSystemBg();
+                    }
                 }
                 return result;
             });
@@ -417,6 +460,14 @@ final class NcBackground {
             for (String name : impls) {
                 try {
                     Class<?> impl = cl.loadClass(BG_PKG + name);
+                    if ("VivoDynamicBlurBg".equals(name)) {
+                        try {
+                            Method maxRad = impl.getDeclaredMethod("getMaxBlurRadius");
+                            maxRad.setAccessible(true);
+                            bgMaxBlurRadiusMethod = maxRad;
+                        } catch (ReflectiveOperationException ignored) {
+                        }
+                    }
                     Method update = impl.getDeclaredMethod("updateBgViewAlpha", float.class);
                     module.hook(update).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                         if (replayingSystemBg) return chain.proceed();
@@ -454,8 +505,143 @@ final class NcBackground {
             } catch (ReflectiveOperationException e) {
                 Log.w(TAG, "nc background getCurBlurRadius hook unavailable", e);
             }
+            initTargetCcBlurReflection(cl);
         } catch (ReflectiveOperationException | RuntimeException e) {
             Log.w(TAG, "nc system background suppression unavailable", e);
+        }
+    }
+
+    private void initTargetCcBlurReflection(ClassLoader cl) {
+        try {
+            Method getGeo = View.class.getMethod("getBlurGeometry", int.class);
+            Class<?> geoClass = getGeo.getReturnType();
+            blurGeoRadiusField = geoClass.getField("mBlurRadius");
+            blurGeoStyleField = geoClass.getField("mStyle");
+            blurGeoUseNpuField = geoClass.getField("mUseNpu");
+            try {
+                blurGeoDarkenField = geoClass.getField("mDarkenPercent");
+            } catch (NoSuchFieldException ignored) {
+                blurGeoDarkenField = null;
+            }
+            viewGetBlurGeometryMethod = getGeo;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        try {
+            Class<?> vivoView = Class.forName("android.view.VivoViewImpl");
+            Method supportNpu = vivoView.getDeclaredMethod("getSupportNpuBlur");
+            supportNpu.setAccessible(true);
+            Field gain = vivoView.getDeclaredField("NPU_BLUR_RADIUS_GAIN");
+            gain.setAccessible(true);
+            getSupportNpuBlurMethod = supportNpu;
+            npuBlurRadiusGainField = gain;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        try {
+            Class<?> facade = cl.loadClass("com.vivo.common.utils.SystemPropertiesFacade");
+            Method perf = facade.getDeclaredMethod("getPerformanceLevel");
+            perf.setAccessible(true);
+            getPerformanceLevelMethod = perf;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+    }
+
+    /** 读取最终落定控制中心时 VivoDynamicBlurBg 在 VivoPanelViewHolder 上生效的实际模糊半径。 */
+    private float resolveTargetCcBlurRadius() {
+        FrameLayout holder = panelHolder.get();
+        if (holder != null && viewGetBlurGeometryMethod != null
+                && blurGeoRadiusField != null && blurGeoStyleField != null) {
+            try {
+                Object geo = viewGetBlurGeometryMethod.invoke(holder, 0);
+                if (geo != null && blurGeoStyleField.getInt(geo) < 0) {
+                    if (blurGeoUseNpuField != null) {
+                        lastObservedUseNpu = blurGeoUseNpuField.getBoolean(geo);
+                        npuObserved = true;
+                    }
+                    if (!systemBgSuppressed && systemBgActive && progress >= 0.99f) {
+                        float live = blurGeoRadiusField.getFloat(geo);
+                        if (Float.isFinite(live) && live > 0f) {
+                            return Math.min(1f, live);
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            }
+        }
+        float rawMax = resolveRawMaxBlurRadius();
+        float scaled = SystemGlass.scaleBgBlurRadius(rawMax);
+        float gain = resolveNpuBlurRadiusGain();
+        float effective = scaled * gain;
+        return Float.isFinite(effective) ? Math.max(0f, Math.min(1f, effective)) : 0.16f;
+    }
+
+    private float resolveRawMaxBlurRadius() {
+        FrameLayout holder = panelHolder.get();
+        if (holder != null && holderBgField != null && bgMaxBlurRadiusMethod != null) {
+            try {
+                Object holderBg = holderBgField.get(holder);
+                if (holderBg != null && bgMaxBlurRadiusMethod.getDeclaringClass().isInstance(holderBg)) {
+                    Object res = bgMaxBlurRadiusMethod.invoke(holderBg);
+                    if (res instanceof Float f && Float.isFinite(f) && f > 0f) {
+                        return f;
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            }
+        }
+        return 0.20f;
+    }
+
+    /** 读取控制中心目标压暗比例：原生 CC 活跃态直读 mDarkenPercent，抑制态按 VivoDynamicBlurBg 档位映射。 */
+    private float resolveTargetCcDarkenPercent() {
+        FrameLayout holder = panelHolder.get();
+        if (holder != null && viewGetBlurGeometryMethod != null && blurGeoDarkenField != null
+                && !systemBgSuppressed && systemBgActive && progress >= 0.99f) {
+            try {
+                Object geo = viewGetBlurGeometryMethod.invoke(holder, 0);
+                if (geo != null && (blurGeoStyleField == null || blurGeoStyleField.getInt(geo) < 0)) {
+                    float live = blurGeoDarkenField.getFloat(geo);
+                    if (Float.isFinite(live) && live >= 0f && live <= 1f) {
+                        return live;
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            }
+        }
+        float rawMax = resolveRawMaxBlurRadius();
+        if (rawMax <= 0.25f) return 0.56f;
+        if (rawMax <= 0.50f) return 0.32f;
+        return 0.14f;
+    }
+
+    private boolean expectsBlurredBackground() {
+        if (getPerformanceLevelMethod == null) return false;
+        try {
+            Object level = getPerformanceLevelMethod.invoke(null);
+            return level instanceof Integer perf && perf < 30;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private float resolveNpuBlurRadiusGain() {
+        if (getSupportNpuBlurMethod == null || npuBlurRadiusGainField == null) return 1f;
+        try {
+            Object support = getSupportNpuBlurMethod.invoke(null);
+            if (!(support instanceof Integer s) || s <= 0) return 1f;
+            boolean useNpu;
+            if (npuObserved) {
+                useNpu = lastObservedUseNpu;
+            } else if (getPerformanceLevelMethod != null) {
+                Object level = getPerformanceLevelMethod.invoke(null);
+                useNpu = level instanceof Integer perf && perf < 30;
+            } else {
+                useNpu = true;
+            }
+            if (!useNpu) return 1f;
+            float g = npuBlurRadiusGainField.getFloat(null);
+            return Float.isFinite(g) && g > 0f ? g : 1f;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return 1f;
         }
     }
 
@@ -643,14 +829,54 @@ final class NcBackground {
 
     private void startCcHandoff() {
         ccHandoffPending = true;
-        main.removeCallbacks(ccHandoffFinish);
-        main.postDelayed(ccHandoffFinish, CC_HANDOFF_DELAY_MS);
+        ccHandoffFading = false;
+        main.removeCallbacks(ccHandoffBeginFade);
+        main.removeCallbacks(ccHandoffTimeout);
+        BackgroundLayer image = layer.get();
+        if (image != null) image.removeCallbacks(ccHandoffFadeStep);
+        main.postDelayed(ccHandoffTimeout, CC_HANDOFF_TIMEOUT_MS);
+    }
+
+    private void beginCcHandoffFade() {
+        if (!ccHandoffPending || ccHandoffFading) return;
+        main.removeCallbacks(ccHandoffTimeout);
+        BackgroundLayer image = layer.get();
+        if (image == null || !portrait || page != CONTROL_CENTER || syncControlCenter) {
+            finishCcHandoff();
+            return;
+        }
+        image.onNativeHandoffCommitted();
+        ccHandoffFading = true;
+        ccHandoffFadeStartMs = SystemClock.uptimeMillis();
+        image.postOnAnimation(ccHandoffFadeStep);
+    }
+
+    private void finishCcHandoff() {
+        ccHandoffPending = false;
+        ccHandoffFading = false;
+        main.removeCallbacks(ccHandoffBeginFade);
+        main.removeCallbacks(ccHandoffTimeout);
+        BackgroundLayer image = layer.get();
+        if (image != null) {
+            image.removeCallbacks(ccHandoffFadeStep);
+            image.clearBackdrop();
+        }
+        if (glassBackdrop != null) glassBackdrop.resetTransition();
+        if (portrait) show();
     }
 
     private void cancelCcHandoff() {
-        if (!ccHandoffPending) return;
+        if (!ccHandoffPending && !ccHandoffFading) return;
         ccHandoffPending = false;
-        main.removeCallbacks(ccHandoffFinish);
+        ccHandoffFading = false;
+        main.removeCallbacks(ccHandoffBeginFade);
+        main.removeCallbacks(ccHandoffTimeout);
+        BackgroundLayer image = layer.get();
+        if (image != null) {
+            image.removeCallbacks(ccHandoffFadeStep);
+            image.clearHandoffArmed();
+        }
+        if (glassBackdrop != null) glassBackdrop.cancelNativeHandoff();
     }
 
     private void resetHorizontalSwitchState() {
@@ -877,6 +1103,7 @@ final class NcBackground {
             backdropMode = BACKDROP_NONE;
             backdropBlend = 0f;
         } else if (ccHandoffPending && !syncControlCenter && page == CONTROL_CENTER) {
+            if (ccHandoffFading) return;
             Bitmap handoffBase = glassBackdrop != null ? glassBackdrop.getTransitionBase() : null;
             if (handoffBase != null) {
                 image.setCcHandoff(handoffBase);
@@ -982,6 +1209,7 @@ final class NcBackground {
         private boolean rasterizing;
         private volatile int frameRequest;
         private boolean backdropActive;
+        private boolean handoffArmed;
 
         BackgroundLayer(Context context) {
             super(context);
@@ -1017,7 +1245,17 @@ final class NcBackground {
             transitionBase = null;
             transitionAlphaInt = -1;
             rasterizing = false;
+            handoffArmed = false;
             clearBackdrop();
+        }
+
+        void onNativeHandoffCommitted() {
+            handoffArmed = false;
+            backdropActive = false;
+        }
+
+        void clearHandoffArmed() {
+            handoffArmed = false;
         }
 
         void setCcHandoff(Bitmap base) {
@@ -1028,12 +1266,32 @@ final class NcBackground {
             if (getAlpha() != 1f) setAlpha(1f);
             if (getScaleX() != 1f) setScaleX(1f);
             if (getScaleY() != 1f) setScaleY(1f);
-            // 释放自定义玻璃底图，让底层 VivoDynamicBlurBg 在不透明 ccThumb 掩护下完成 NPU 模糊首帧渲染。
-            clearBackdrop();
+            if (!handoffArmed) {
+                boolean armed = false;
+                if (glassBackdrop != null) {
+                    Object root = resolveViewRoot();
+                    if (root != null) {
+                        try {
+                            armed = glassBackdrop.beginNativeHandoff(this, root, base,
+                                    expectsBlurredBackground(), ccHandoffNotifyNativeReady);
+                        } catch (ReflectiveOperationException | RuntimeException e) {
+                            Log.w(TAG, "nc cc native handoff failed", e);
+                        }
+                    }
+                }
+                if (armed) {
+                    handoffArmed = true;
+                    backdropActive = true;
+                } else {
+                    clearBackdrop();
+                    main.post(ccHandoffBeginFade);
+                }
+            }
             if (redraw) invalidate();
         }
 
         void setPresentation(float alpha, float scale, int backdropMode, float backdropBlend) {
+            handoffArmed = false;
             boolean visible = alpha > 0f || backdropMode == BACKDROP_BLEND;
             if (!visible) {
                 hideLayer();
@@ -1117,7 +1375,11 @@ final class NcBackground {
             Bitmap cached = frame;
             if (base != null && !base.isRecycled()) {
                 drawDst.set(0, 0, width, height);
-                canvas.drawBitmap(base, null, drawDst, bitmapPaint);
+                if (base.getWidth() == width && base.getHeight() == height) {
+                    canvas.drawBitmap(base, 0f, 0f, bitmapPaint);
+                } else {
+                    canvas.drawBitmap(base, null, drawDst, bitmapPaint);
+                }
                 int alphaInt = transitionAlphaInt;
                 if (alphaInt > 0) {
                     overlayPaint.setAlpha(alphaInt);
@@ -1216,7 +1478,10 @@ final class NcBackground {
         void prepareTransitionBase() {
             if (glassBackdrop == null || frame == null || frame.isRecycled() || getViewRoot == null) return;
             Object root = resolveViewRoot();
-            if (root != null) glassBackdrop.captureTransitionBase(root, frame);
+            if (root != null) {
+                glassBackdrop.captureTransitionBase(root, frame,
+                        resolveTargetCcBlurRadius(), resolveTargetCcDarkenPercent());
+            }
         }
 
         private Object resolveViewRoot() {
@@ -1245,7 +1510,8 @@ final class NcBackground {
             Object root = resolveViewRoot();
             if (root == null) return false;
             try {
-                if (glassBackdrop.setBlended(this, root, frame, blendAlpha)) {
+                if (glassBackdrop.setBlended(this, root, frame, blendAlpha,
+                        resolveTargetCcBlurRadius(), resolveTargetCcDarkenPercent())) {
                     backdropActive = true;
                     return true;
                 }
@@ -1262,6 +1528,7 @@ final class NcBackground {
         }
 
         void clearBackdrop() {
+            handoffArmed = false;
             if (!backdropActive) return;
             backdropActive = false;
             if (glassBackdrop != null) glassBackdrop.clear(this);

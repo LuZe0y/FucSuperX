@@ -114,6 +114,7 @@ final class SystemGlass {
     private final Runnable replayAll = this::replayAll;
 
     // 下拉面板背景模糊：VivoDynamicBlurBg 实例 -> 最近一次系统传入的原始值
+    private static volatile SystemGlass instance;
     private volatile float bgBlur = 1;
     // 背景模糊倍数下限：传给 VivoDynamicBlurBg.setBlurRadius 的值变成 0 会导致 SystemUI 崩溃
     private static final float BG_BLUR_MIN = 0.05f;
@@ -138,7 +139,24 @@ final class SystemGlass {
         return process.startsWith("com.android.systemui") || process.startsWith("com.vivo.systemuiplugin");
     }
 
+    /** 按当前系统玻璃背景模糊倍数换算 VivoDynamicBlurBg.setBlurRadius 的实际有效值。 */
+    static float scaleBgBlurRadius(float raw) {
+        if (raw <= 0f || Float.isNaN(raw)) return raw;
+        SystemGlass sg = instance;
+        float k;
+        if (sg != null) {
+            k = sg.on ? sg.bgBlur : 1f;
+        } else if ("0".equals(Conf.get("persist.land.sysglass", "1").trim())) {
+            k = 1f;
+        } else {
+            k = Math.max(BG_BLUR_MIN, num("sysglass_bg_blur", 5f));
+        }
+        if (k == 1f) return raw;
+        return Math.min(1f, Math.max(raw * BG_BLUR_MIN, raw * k));
+    }
+
     void install() throws Throwable {
+        instance = this;
         load();
         Conf.subscribe(k -> {
             if (k != null && k.startsWith("sysglass") && !"sysglass_panel_fps".equals(k)) {
