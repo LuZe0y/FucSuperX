@@ -678,6 +678,8 @@ public class SettingsActivity extends Activity {
                 PanelBlurFps.KEY, PanelBlurFps.SYSTEM,
                 new String[]{PanelBlurFps.SYSTEM, PanelBlurFps.BACKGROUND, PanelBlurFps.DISPLAY},
                 new String[]{I18n.t("系统默认"), I18n.t("跟随背景"), I18n.t("跟随屏幕")});
+        bgCard.toggle(I18n.t("关闭背景缩放"), I18n.t("下拉面板时背景保持 1:1，消除四周镜像收缩"),
+                SystemGlass.PROP_BG_NO_SCALE, "1");
         Card bgBlurGroup = bgCard.group();
         bgRef[0] = bgBlurGroup;
         bgBlurGroup.slider(I18n.t("背景模糊"), I18n.t("全屏模糊倍数（最低 0.05，为 0 会导致系统界面崩溃）"),

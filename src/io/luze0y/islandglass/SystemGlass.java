@@ -49,8 +49,11 @@ import io.github.libxposed.api.XposedModule;
  *   sysglass_light       边缘高光强度                   sysglass_light_w  边缘高光宽度
  *   sysglass_zero_tint   样式 0 染色层不透明度          sysglass_zero_blur 样式 0 模糊半径
  *   sysglass_bg_blur     下拉通知 / 控制中心背后的全屏背景模糊（VivoDynamicBlurBg.setBlurRadius，0~1 比例，结果上限 1）
+ *   sysglass_bg_no_scale 1=关闭下拉背景缩放（锁定 1.0，消除四周镜像收缩，默认），0=系统原样（独立于 sysglass 总开关）
  */
 final class SystemGlass {
+    static final String PROP_BG_NO_SCALE = "persist.land.sysglass_bg_no_scale";
+    private static final String KEY_BG_NO_SCALE = "sysglass_bg_no_scale";
     private static final String TAG = "FucSuperX";
     private static final int GLASS_MIN = 401, GLASS_MAX = 434;
     private static final int MAX_POS = 8;
@@ -116,6 +119,14 @@ final class SystemGlass {
     private static final float BG_BLUR_MIN = 0.05f;
     private final Map<Object, Float> bgLast = new WeakHashMap<>();
     private volatile Method mBgSet;
+    // 关闭下拉面板背景缩放（默认开启，独立于 sysglass 总开关）：VivoDynamicBlurBg 实例 -> 最近一次原始 scale
+    private volatile boolean bgNoScale = true;
+    private final Map<Object, Float> bgScaleLast = new WeakHashMap<>();
+    private volatile Method mBgScaleSet;
+    private final Runnable replayBgScaleTask = () -> {
+        int n = replayBgScale();
+        Log.i(TAG, "system glass bg scale live reapply x" + n + " (noScale=" + bgNoScale + ")");
+    };
 
     SystemGlass(XposedModule module) {
         this.module = module;
@@ -133,6 +144,11 @@ final class SystemGlass {
             if (k != null && k.startsWith("sysglass") && !"sysglass_panel_fps".equals(k)) {
                 load();
                 Log.i(TAG, "system glass config changed: " + k);
+                if (KEY_BG_NO_SCALE.equals(k)) {
+                    main.removeCallbacks(replayBgScaleTask);
+                    main.post(replayBgScaleTask);
+                    return;
+                }
                 main.removeCallbacks(replayAll); // 连续拖动滑块时合并为一次重放
                 main.postDelayed(replayAll, 80);
             }
@@ -203,7 +219,7 @@ final class SystemGlass {
         Log.i(TAG, "system glass hooks installed (customized x" + n + ", live reapply)");
     }
 
-    /** SystemUI 主进程 ClassLoader 就绪后安装：下拉面板背景模糊倍数。 */
+    /** SystemUI 主进程 ClassLoader 就绪后安装：下拉面板背景模糊倍数与背景缩放锁定。 */
     void installSysui(ClassLoader cl) throws Throwable {
         Class<?> c = cl.loadClass("com.vivo.systemui.statusbar.panel.background.VivoDynamicBlurBg");
         Method m = c.getDeclaredMethod("setBlurRadius", float.class);
@@ -221,6 +237,38 @@ final class SystemGlass {
         });
         mBgSet = m;
         Log.i(TAG, "system glass bg blur hook installed");
+
+        try {
+            Method ms = findMethod(c, "setMaterialScale", float.class);
+            if (ms == null) {
+                Log.w(TAG, "system glass bg scale method not found");
+                return;
+            }
+            module.hook(ms).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                boolean forceOne = false;
+                try {
+                    Object self = chain.getThisObject();
+                    Object a = chain.getArg(0);
+                    if (self != null && c.isInstance(self) && a instanceof Float) {
+                        float raw = (Float) a;
+                        if (Float.isFinite(raw)) {
+                            synchronized (bgScaleLast) {
+                                bgScaleLast.put(self, raw);
+                            }
+                            forceOne = bgNoScale && raw != 1.0f;
+                        }
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "system glass bg scale intercept failed", t);
+                }
+                return forceOne ? chain.proceed(new Object[]{1.0f}) : chain.proceed();
+            });
+            mBgScaleSet = ms;
+            Log.i(TAG, "system glass bg scale hook installed (noScale=" + bgNoScale
+                    + ", declared=" + ms.getDeclaringClass().getSimpleName() + ")");
+        } catch (Throwable t) {
+            Log.w(TAG, "system glass bg scale hook install failed", t);
+        }
     }
 
     private int replayBg() {
@@ -243,6 +291,31 @@ final class SystemGlass {
                 m.invoke(objs.get(i), vals.get(i)); // 经过上面的 Hook，按新倍数重新设置
             } catch (Throwable t) {
                 Log.w(TAG, "system glass bg blur reapply failed", t);
+            }
+        }
+        return objs.size();
+    }
+
+    private int replayBgScale() {
+        Method m = mBgScaleSet;
+        if (m == null) return 0;
+        List<Object> objs = new ArrayList<>();
+        List<Float> vals = new ArrayList<>();
+        synchronized (bgScaleLast) {
+            for (Map.Entry<Object, Float> e : bgScaleLast.entrySet()) {
+                Object obj = e.getKey();
+                Float val = e.getValue();
+                if (obj != null && val != null) {
+                    objs.add(obj);
+                    vals.add(val);
+                }
+            }
+        }
+        for (int i = 0; i < objs.size(); i++) {
+            try {
+                m.invoke(objs.get(i), vals.get(i)); // 经过 Hook，按当前 bgNoScale 实时切换 1.0f 或原值
+            } catch (Throwable t) {
+                Log.w(TAG, "system glass bg scale reapply failed", t);
             }
         }
         return objs.size();
@@ -601,6 +674,7 @@ final class SystemGlass {
         zTint = num("sysglass_zero_tint", 3f);
         zBlur = num("sysglass_zero_blur", 3f);
         bgBlur = Math.max(BG_BLUR_MIN, num("sysglass_bg_blur", 5f)); // 0 会让 SystemUI 崩溃，旧配置里的 0 也一并兜底
+        bgNoScale = !"0".equals(Conf.get(PROP_BG_NO_SCALE, "1").trim());
     }
 
     private static float num(String key, float max) {
@@ -619,6 +693,18 @@ final class SystemGlass {
                 f.setAccessible(true);
                 return f;
             } catch (NoSuchFieldException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Method findMethod(Class<?> c, String name, Class<?>... params) {
+        for (; c != null; c = c.getSuperclass()) {
+            try {
+                Method m = c.getDeclaredMethod(name, params);
+                m.setAccessible(true);
+                return m;
+            } catch (NoSuchMethodException ignored) {
             }
         }
         return null;

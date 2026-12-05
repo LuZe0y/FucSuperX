@@ -175,6 +175,9 @@ final class I18nMain {
         m.put("系统默认", "System Default");
         m.put("跟随背景", "Follow Backdrop");
         m.put("跟随屏幕", "Follow Display");
+        m.put("关闭背景缩放", "Disable Background Scaling");
+        m.put("下拉面板时背景保持 1:1，消除四周镜像收缩",
+                "Keep 1:1 panel background without mirrored edge shrink");
         m.put("背景模糊", "Backdrop Blur");
         m.put("全屏模糊倍数（最低 0.05，为 0 会导致系统界面崩溃）",
                 "Fullscreen blur multiplier (min 0.05; 0 crashes SystemUI)");
