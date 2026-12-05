@@ -25,7 +25,6 @@ final class NcBackgroundImage {
     static final Executor IO = Executors.newSingleThreadExecutor();
     private static final int MAX_EDGE = 2880;
     private static final double MAX_PIXELS = 4_500_000;
-    private static final int BACKGROUND_DIM = 0x33000000;
 
     private NcBackgroundImage() {}
 
@@ -54,6 +53,7 @@ final class NcBackgroundImage {
     static void drawBackground(Canvas canvas, Drawable image) {
         int width = canvas.getWidth();
         int height = canvas.getHeight();
+        if (width <= 0 || height <= 0) return;
         int iw = image.getIntrinsicWidth();
         int ih = image.getIntrinsicHeight();
         float scale = iw > 0 && ih > 0 ? Math.max(width / (float) iw, height / (float) ih) : 1f;
@@ -61,10 +61,12 @@ final class NcBackgroundImage {
         int h = ih > 0 ? Math.round(ih * scale) : height;
         int left = (width - w) / 2;
         int top = (height - h) / 2;
+        if (image instanceof BitmapDrawable bitmapDrawable) {
+            bitmapDrawable.setFilterBitmap(true);
+        }
         canvas.drawColor(Color.BLACK);
         image.setBounds(left, top, left + w, top + h);
         image.draw(canvas);
-        canvas.drawColor(BACKGROUND_DIM);
     }
 
     static Bitmap rasterize(Context context, Drawable image, int width, int height) {
