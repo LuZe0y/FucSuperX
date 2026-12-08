@@ -1,6 +1,8 @@
 package io.github.luze0y.fucsuperx;
 
+import android.app.Application;
 import android.app.PendingIntent;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -20,6 +22,11 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.Icon;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.os.UserHandle;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
@@ -37,11 +44,14 @@ import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
@@ -72,6 +82,8 @@ final class IslandNoticeRenderer {
     private static final String CLS_LEFT_TEMPLATE = "com.vivo.island.template.AtomMainIslandLeftTemplate";
     private static final String CLS_SIDE_TEMPLATE = "com.vivo.island.template.AtomSideIslandTemplate";
     private static final String CLS_CAPSULE_CONTENT_VIEW = "com.vivo.island.view.CapsuleContentView";
+    private static final String CLS_UPDATE_MONITOR = "com.vivo.island.widget.VivoIslandUpdateMonitor";
+    private static final String CLS_AMBIENT_STATE = "com.vivo.island.state.IslandAmbientState";
 
     private static final class IslandReflect {
         final Method mBeanGetId;
@@ -85,6 +97,8 @@ final class IslandNoticeRenderer {
         final Method mBeanGetRightContent;
         final Method mBeanGetSourcePkg;
         final Method mBeanGetTimestamp;
+        final Method mBeanGetUserId;
+        final Method mBeanGetLandingPkg;
 
         final Method mCapsuleSetContentView;
         final Method mBigCardGetInstance;
@@ -92,6 +106,12 @@ final class IslandNoticeRenderer {
         final Method mIslandUtilsStartPendingIntent;
         final Method mDataCtrlGetInstance;
         final Method mDataCtrlHandleClick;
+        final Method mDataCtrlHandleReasonToDefault;
+        final Method mDataCtrlResetDelayUpdate;
+        final Method mDataCtrlHandleReceivers;
+        final Method mDataCtrlUpdateView;
+        final Field fDataCtrlReceivers;
+        final int reasonPageChange;
 
         final Field fLeftImageSwitcher;
         final Field fLeftTextSwitcher;
@@ -123,6 +143,8 @@ final class IslandNoticeRenderer {
             mBeanGetRightContent = IslandNoticeConfig.findMethod(cBean, "getRightContent");
             mBeanGetSourcePkg = IslandNoticeConfig.findMethod(cBean, "getSourcePackageName");
             mBeanGetTimestamp = IslandNoticeConfig.findMethod(cBean, "getTimestamp");
+            mBeanGetUserId = IslandNoticeConfig.findMethod(cBean, "getUserId");
+            mBeanGetLandingPkg = IslandNoticeConfig.findMethod(cBean, "getLandingInfoPackageName");
 
             mCapsuleSetContentView = IslandNoticeConfig.requireMethod(cCap, "setContentView", View.class);
             mBigCardGetInstance = IslandNoticeConfig.findMethod(cBig, "getInstance");
@@ -130,6 +152,22 @@ final class IslandNoticeRenderer {
             mIslandUtilsStartPendingIntent = IslandNoticeConfig.findMethod(cUtils, "startPendingIntent", Context.class, PendingIntent.class);
             mDataCtrlGetInstance = IslandNoticeConfig.findMethod(cCtrl, "getInstance");
             mDataCtrlHandleClick = IslandNoticeConfig.findMethod(cCtrl, "handleIslandClickEvent", int.class);
+            mDataCtrlHandleReasonToDefault = IslandNoticeConfig.findMethod(cCtrl, "handleReasonToDefault", int.class);
+            mDataCtrlResetDelayUpdate = IslandNoticeConfig.findMethod(cCtrl, "resetNeedDelayUpdate", int.class);
+            mDataCtrlHandleReceivers = IslandNoticeConfig.findMethod(cCtrl, "handleAtomIslandReceiversData", HashMap.class);
+            mDataCtrlUpdateView = IslandNoticeConfig.findMethod(cCtrl, "updateIslandView", int.class);
+            fDataCtrlReceivers = IslandNoticeConfig.findField(cCtrl, "mAtomIslandReceivers");
+
+            int pageReason = 1;
+            try {
+                Class<?> cState = Class.forName(CLS_AMBIENT_STATE, false, cl);
+                Field fReason = IslandNoticeConfig.findField(cState, "REASON_PAGE_CHANGE");
+                if (fReason != null) {
+                    pageReason = fReason.getInt(null);
+                }
+            } catch (Throwable ignored) {
+            }
+            reasonPageChange = pageReason;
 
             Field fImg = null, fTxt = null, fGen = null, fMain = null, fLastIcon = null;
             Field fAmb = null, fAmbState = null, fDefSz = null, fDefRd = null, fIconPad = null, fGap = null;
@@ -173,6 +211,17 @@ final class IslandNoticeRenderer {
 
     private static final ConcurrentHashMap<String, String> APP_LABEL_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Icon> APP_ICON_CACHE = new ConcurrentHashMap<>();
+
+    private static volatile Context cachedAppContext;
+    private static volatile Handler mainHandler;
+    private static volatile Method mGetActivityAsUser;
+    private static volatile boolean getActivityAsUserResolved;
+
+    private static final Object FG_LOCK = new Object();
+    private static String lastFgPkg = "";
+    private static int lastFgUserId = -1;
+    private static long lastFgUpdatedMs;
+    private static final Runnable USER_SWITCH_REFRESH_RUNNABLE = IslandNoticeRenderer::refreshControllerForUserSwitch;
 
     /** 标记通知大卡主图标（供 IslandGlass 莫奈取色优先识别）。 */
     static final Object MONET_PRIMARY_TAG = new Object();
@@ -508,6 +557,249 @@ final class IslandNoticeRenderer {
         } catch (Throwable t) {
             warn(module, "[IslandNotice] hook AtomMainIslandLeftTemplate failed", t);
         }
+
+        // Hook 11: AtomIslandsDataController.shouldHideIsland — 修复应用分身 (u999/u666 vs u0) 前台误判隐藏
+        try {
+            Class<?> cCtrl = Class.forName(CLS_DATA_CTRL, false, cl);
+            Class<?> cBean = Class.forName(CLS_ATOM_BEAN, false, cl);
+            Method mShouldHide = IslandNoticeConfig.findMethod(cCtrl, "shouldHideIsland",
+                    cBean, CopyOnWriteArraySet.class);
+            if (mShouldHide == null) {
+                for (Method m : cCtrl.getDeclaredMethods()) {
+                    if ("shouldHideIsland".equals(m.getName()) && m.getParameterCount() == 2) {
+                        m.setAccessible(true);
+                        mShouldHide = m;
+                        break;
+                    }
+                }
+            }
+            if (mShouldHide != null) {
+                module.hook(mShouldHide).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    Object ret = chain.proceed();
+                    if (!Boolean.TRUE.equals(ret)) {
+                        return ret;
+                    }
+                    try {
+                        Object bean = chain.getArg(0);
+                        if (shouldAllowDualUserIsland(bean)) {
+                            return Boolean.FALSE;
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "[IslandNotice] shouldHideIsland dual-user check error", t);
+                    }
+                    return ret;
+                });
+                info(module, "[IslandNotice] hook installed [island]: " + CLS_DATA_CTRL + ".shouldHideIsland");
+            } else {
+                warn(module, "[IslandNotice] method not found: AtomIslandsDataController.shouldHideIsland", null);
+            }
+        } catch (Throwable t) {
+            warn(module, "[IslandNotice] hook AtomIslandsDataController.shouldHideIsland failed", t);
+        }
+
+        // Hook 12: VivoIslandUpdateMonitor 前台切换事件 — 主应用 u0 <-> 分身 u999 直接切换时强制重算显隐
+        installForegroundUserSwitchHooks(module, cl);
+    }
+
+    private static void installForegroundUserSwitchHooks(XposedModule module, ClassLoader cl) {
+        int hookedFg = 0;
+        int hookedResumed = 0;
+        for (int i = 1; i <= 12; i++) {
+            Class<?> inner;
+            try {
+                inner = Class.forName(CLS_UPDATE_MONITOR + "$" + i, false, cl);
+            } catch (ClassNotFoundException ignored) {
+                continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            try {
+                for (Method m : inner.getDeclaredMethods()) {
+                    String name = m.getName();
+                    Class<?>[] pts = m.getParameterTypes();
+                    if ("onForegroundActivitiesChanged".equals(name)
+                            && pts.length >= 4
+                            && pts[0] == int.class
+                            && pts[1] == int.class
+                            && pts[2] == boolean.class
+                            && pts[3] == String.class) {
+                        m.setAccessible(true);
+                        final int paramCount = pts.length;
+                        module.hook(m).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                            Object ret = chain.proceed();
+                            try {
+                                if (Boolean.TRUE.equals(chain.getArg(2))) {
+                                    Object uidObj = chain.getArg(1);
+                                    if (uidObj instanceof Integer) {
+                                        String pkg = null;
+                                        if (paramCount >= 6) {
+                                            Object cpnObj = chain.getArg(5);
+                                            if (cpnObj instanceof ComponentName) {
+                                                pkg = ((ComponentName) cpnObj).getPackageName();
+                                            }
+                                        }
+                                        if (pkg == null || pkg.isEmpty()) {
+                                            Object pkgObj = chain.getArg(3);
+                                            if (pkgObj instanceof String) pkg = (String) pkgObj;
+                                        }
+                                        onForegroundUserObserved(pkg, (Integer) uidObj);
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                Log.w(TAG, "[IslandNotice] onForegroundActivitiesChanged hook error", t);
+                            }
+                            return ret;
+                        });
+                        hookedFg++;
+                        info(module, "[IslandNotice] hook installed [island]: "
+                                + inner.getName() + ".onForegroundActivitiesChanged");
+                    } else if ("activityResumed".equals(name)
+                            && pts.length == 3
+                            && pts[0] == int.class
+                            && pts[1] == int.class
+                            && pts[2] == ComponentName.class) {
+                        m.setAccessible(true);
+                        module.hook(m).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                            Object ret = chain.proceed();
+                            try {
+                                Object uidObj = chain.getArg(1);
+                                Object cpnObj = chain.getArg(2);
+                                if (uidObj instanceof Integer && cpnObj instanceof ComponentName) {
+                                    onForegroundUserObserved(((ComponentName) cpnObj).getPackageName(), (Integer) uidObj);
+                                }
+                            } catch (Throwable t) {
+                                Log.w(TAG, "[IslandNotice] activityResumed hook error", t);
+                            }
+                            return ret;
+                        });
+                        hookedResumed++;
+                        info(module, "[IslandNotice] hook installed [island]: "
+                                + inner.getName() + ".activityResumed");
+                    }
+                }
+            } catch (Throwable t) {
+                warn(module, "[IslandNotice] hook inner monitor failed: " + inner.getName(), t);
+            }
+        }
+        if (hookedFg == 0 && hookedResumed == 0) {
+            warn(module, "[IslandNotice] no VivoIslandUpdateMonitor foreground observer hook found", null);
+        }
+    }
+
+    /**
+     * 当原生 shouldHideIsland 判定隐藏时，按真实可见任务 (pkg, userId) 二次校验：
+     * - 仅当存在可见任务满足 landingPkg + bean.getUserId() 精确匹配时才维持隐藏（返回 false）；
+     * - 若前台可见该包但 userId 全不匹配（或最近 1.5s 内同包切到了另一 userId），强制放行上岛（返回 true）；
+     * - 任务查询异常或为空时回退原生隐藏逻辑（返回 false），绝不破坏正常前台隐藏。
+     */
+    private static boolean shouldAllowDualUserIsland(Object bean) {
+        IslandReflect ref = islandRef;
+        if (ref == null || bean == null || ref.mBeanGetUserId == null || ref.mBeanGetLandingPkg == null) {
+            return false;
+        }
+        try {
+            Object uidObj = ref.mBeanGetUserId.invoke(bean);
+            if (!(uidObj instanceof Integer)) return false;
+            int beanUserId = (Integer) uidObj;
+            if (beanUserId < 0) return false;
+
+            Object pkgObj = ref.mBeanGetLandingPkg.invoke(bean);
+            if (!(pkgObj instanceof String)) return false;
+            String landingPkg = (String) pkgObj;
+            if (landingPkg.isEmpty()) return false;
+
+            List<IslandNoticeConfig.VisibleTask> tasks =
+                    IslandNoticeConfig.queryVisibleForegroundTasks(currentContext());
+            if (tasks == null || tasks.isEmpty()) {
+                return false;
+            }
+
+            boolean samePkgDiffUser = false;
+            for (IslandNoticeConfig.VisibleTask t : tasks) {
+                if (t.matches(landingPkg, beanUserId)) {
+                    return false;
+                }
+                if (t.matchesPackage(landingPkg)) {
+                    samePkgDiffUser = true;
+                }
+            }
+            if (samePkgDiffUser) {
+                Log.i(TAG, "[IslandNotice] allow dual-user island pkg=" + landingPkg
+                        + " beanUser=" + beanUserId + " visibleTasks=" + tasks.size());
+                return true;
+            }
+            // 刚切入同包另一用户但 WM 尚未翻完 isVisible 时的极短过渡兜底
+            synchronized (FG_LOCK) {
+                if (landingPkg.equals(lastFgPkg)
+                        && lastFgUserId >= 0
+                        && lastFgUserId != beanUserId
+                        && (SystemClock.uptimeMillis() - lastFgUpdatedMs) < 1500L) {
+                    Log.i(TAG, "[IslandNotice] allow dual-user island (fg-transition) pkg=" + landingPkg
+                            + " beanUser=" + beanUserId + " fgUser=" + lastFgUserId);
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            Log.w(TAG, "[IslandNotice] shouldAllowDualUserIsland failed", t);
+            return false;
+        }
+    }
+
+    private static void onForegroundUserObserved(String pkg, int uid) {
+        if (pkg == null || pkg.isEmpty() || uid < 0) return;
+        int userId = uid / 100000;
+        boolean samePkgDiffUser;
+        synchronized (FG_LOCK) {
+            samePkgDiffUser = pkg.equals(lastFgPkg) && lastFgUserId >= 0 && lastFgUserId != userId;
+            lastFgPkg = pkg;
+            lastFgUserId = userId;
+            lastFgUpdatedMs = SystemClock.uptimeMillis();
+        }
+        if (samePkgDiffUser) {
+            Log.i(TAG, "[IslandNotice] fg user switched same pkg=" + pkg + " newUser=" + userId);
+            scheduleUserSwitchRefresh();
+        }
+    }
+
+    private static void scheduleUserSwitchRefresh() {
+        Handler h = getMainHandler();
+        if (h == null) return;
+        h.removeCallbacks(USER_SWITCH_REFRESH_RUNNABLE);
+        h.post(USER_SWITCH_REFRESH_RUNNABLE);
+        h.postDelayed(USER_SWITCH_REFRESH_RUNNABLE, 150L);
+    }
+
+    private static void refreshControllerForUserSwitch() {
+        IslandReflect ref = islandRef;
+        if (ref == null || ref.mDataCtrlGetInstance == null) return;
+        try {
+            Object ctrl = ref.mDataCtrlGetInstance.invoke(null);
+            if (ctrl == null) return;
+            Object receivers = ref.fDataCtrlReceivers != null ? ref.fDataCtrlReceivers.get(ctrl) : null;
+            if (receivers instanceof Map && ((Map<?, ?>) receivers).isEmpty()) {
+                return;
+            }
+            if (ref.mDataCtrlResetDelayUpdate != null) {
+                try {
+                    ref.mDataCtrlResetDelayUpdate.invoke(ctrl, 1);
+                    ref.mDataCtrlResetDelayUpdate.invoke(ctrl, 2);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (ref.mDataCtrlHandleReasonToDefault != null) {
+                ref.mDataCtrlHandleReasonToDefault.invoke(ctrl, ref.reasonPageChange);
+                return;
+            }
+            if (receivers != null && ref.mDataCtrlHandleReceivers != null) {
+                ref.mDataCtrlHandleReceivers.invoke(ctrl, receivers);
+            }
+            if (ref.mDataCtrlUpdateView != null) {
+                ref.mDataCtrlUpdateView.invoke(ctrl, ref.reasonPageChange);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "[IslandNotice] refreshControllerForUserSwitch failed", t);
+        }
     }
 
     // =========================================================================
@@ -628,7 +920,8 @@ final class IslandNoticeRenderer {
         Object i1 = ref.mBeanGetLeftIcon.invoke(bean);
         if (i1 instanceof Icon) icon1 = (Icon) i1;
         if (icon1 == null && !payload.icon1Pkg.isEmpty()) {
-            icon1 = loadAppIconCached(ctx, payload.icon1Pkg);
+            int uid1 = !payload.items.isEmpty() ? payload.items.get(0).userId : 0;
+            icon1 = loadAppIconCached(ctx, payload.icon1Pkg, uid1);
         }
 
         Icon icon2 = null;
@@ -637,7 +930,9 @@ final class IslandNoticeRenderer {
             if (i2 instanceof Icon) icon2 = (Icon) i2;
         }
         if (icon2 == null && !payload.icon2Pkg.isEmpty()) {
-            icon2 = loadAppIconCached(ctx, payload.icon2Pkg);
+            int uid2 = (payload.icon2Idx >= 0 && payload.icon2Idx < payload.items.size())
+                    ? payload.items.get(payload.icon2Idx).userId : 0;
+            icon2 = loadAppIconCached(ctx, payload.icon2Pkg, uid2);
         }
         if (icon2 == null) icon2 = icon1;
 
@@ -1187,7 +1482,7 @@ final class IslandNoticeRenderer {
             } else if (i == payload.icon2Idx && secondaryIcon != null) {
                 rowIcon = secondaryIcon;
             } else {
-                rowIcon = loadAppIconCached(ctx, item.pkg);
+                rowIcon = loadAppIconCached(ctx, item.pkg, item.userId);
                 if (rowIcon == null) rowIcon = primaryIcon;
             }
 
@@ -1274,14 +1569,15 @@ final class IslandNoticeRenderer {
 
             final int idx = i;
             final String rowPkg = item.pkg;
+            final int rowUserId = item.userId;
             row.setOnClickListener(v -> {
                 PendingIntent target;
                 if (idx == 0) {
-                    target = primaryPi != null ? primaryPi : buildLaunchPendingIntent(v.getContext(), rowPkg);
+                    target = primaryPi != null ? primaryPi : buildLaunchPendingIntent(v.getContext(), rowPkg, rowUserId);
                 } else if (idx == 1 && secondaryPi != null) {
                     target = secondaryPi;
                 } else {
-                    target = buildLaunchPendingIntent(v.getContext(), rowPkg);
+                    target = buildLaunchPendingIntent(v.getContext(), rowPkg, rowUserId);
                     if (target == null) target = primaryPi;
                 }
                 onBigCardClicked(v.getContext(), target);
@@ -1291,14 +1587,33 @@ final class IslandNoticeRenderer {
         return root;
     }
 
-    private static PendingIntent buildLaunchPendingIntent(Context ctx, String pkg) {
+    private static PendingIntent buildLaunchPendingIntent(Context ctx, String pkg, int userId) {
         if (ctx == null || pkg == null || pkg.isEmpty()) return null;
         try {
             Intent launch = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
             if (launch == null) return null;
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
-            return PendingIntent.getActivity(ctx, (IslandNoticeConfig.GROUP_ISLAND_ID + ":" + pkg).hashCode(), launch, flags);
+            int reqCode = (IslandNoticeConfig.GROUP_ISLAND_ID + ":" + pkg + ":" + userId).hashCode();
+            if (userId > 0) {
+                try {
+                    UserHandle user = IslandNoticeConfig.userHandleOf(userId);
+                    if (user != null) {
+                        if (!getActivityAsUserResolved) {
+                            getActivityAsUserResolved = true;
+                            mGetActivityAsUser = IslandNoticeConfig.findMethod(
+                                    PendingIntent.class, "getActivityAsUser",
+                                    Context.class, int.class, Intent.class, int.class, Bundle.class, UserHandle.class);
+                        }
+                        if (mGetActivityAsUser != null) {
+                            Object res = mGetActivityAsUser.invoke(null, ctx, reqCode, launch, flags, null, user);
+                            if (res instanceof PendingIntent) return (PendingIntent) res;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return PendingIntent.getActivity(ctx, reqCode, launch, flags);
         } catch (Throwable ignored) {
             return null;
         }
@@ -1470,22 +1785,60 @@ final class IslandNoticeRenderer {
     // 4. :island 进程本地图标/标签缓存与日志工具
     // =========================================================================
 
-    private static Icon loadAppIconCached(Context ctx, String pkg) {
+    private static Icon loadAppIconCached(Context ctx, String pkg, int userId) {
         if (ctx == null || pkg == null || pkg.isEmpty()) return null;
-        Icon cached = APP_ICON_CACHE.get(pkg);
+        String cacheKey = pkg + ":" + userId;
+        Icon cached = APP_ICON_CACHE.get(cacheKey);
         if (cached != null) return cached;
         try {
-            Drawable d = ctx.getPackageManager().getApplicationIcon(pkg);
+            PackageManager pm = ctx.getPackageManager();
+            Drawable d = pm.getApplicationIcon(pkg);
+            if (d != null && userId > 0) {
+                try {
+                    UserHandle uh = IslandNoticeConfig.userHandleOf(userId);
+                    if (uh != null) {
+                        Drawable badged = pm.getUserBadgedIcon(d, uh);
+                        if (badged != null) d = badged;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             Bitmap bmp = drawableToBitmap(d, IslandNoticeConfig.ICON_MAX_PX);
             if (bmp != null) {
                 Icon icon = Icon.createWithBitmap(bmp);
                 if (APP_ICON_CACHE.size() > 128) APP_ICON_CACHE.clear();
-                APP_ICON_CACHE.put(pkg, icon);
+                APP_ICON_CACHE.put(cacheKey, icon);
                 return icon;
             }
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private static Context currentContext() {
+        Context c = cachedAppContext;
+        if (c != null) return c;
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Method m = at.getDeclaredMethod("currentApplication");
+            Object app = m.invoke(null);
+            if (app instanceof Application) {
+                cachedAppContext = (Application) app;
+                return (Application) app;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static Handler getMainHandler() {
+        Handler h = mainHandler;
+        if (h != null) return h;
+        Looper ml = Looper.getMainLooper();
+        if (ml == null) return null;
+        h = new Handler(ml);
+        mainHandler = h;
+        return h;
     }
 
     private static Bitmap drawableToBitmap(Drawable d, int maxSize) {

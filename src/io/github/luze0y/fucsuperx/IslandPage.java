@@ -1,8 +1,13 @@
 package io.github.luze0y.fucsuperx;
 
 import android.content.Intent;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.ViewParent;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.util.function.Function;
 
 import io.github.luze0y.fucsuperx.SettingsActivity.Card;
 import io.github.luze0y.fucsuperx.SettingsActivity.Prop;
@@ -226,6 +231,28 @@ final class IslandPage extends LinearLayout {
                 1f, false, 0, "s");
         durGroup.setVisibility(autoHide ? VISIBLE : GONE);
 
+        String[] prioVals = {
+                IslandNoticeConfig.PRIO_HIGH,
+                IslandNoticeConfig.PRIO_BALANCED,
+                IslandNoticeConfig.PRIO_LOW,
+                IslandNoticeConfig.PRIO_LOWEST
+        };
+        String[] prioLabels = {
+                I18n.t("高于实况"),
+                I18n.t("与实况同级"),
+                I18n.t("低于实况"),
+                I18n.t("最低")
+        };
+        String curPrio = Prop.get(IslandNoticeConfig.PROP_PRIORITY, IslandNoticeConfig.PRIO_LOW).trim();
+        TextView prioTitle = notiGroup.choice(
+                I18n.t("通知优先级"),
+                prioritySummary(curPrio),
+                IslandNoticeConfig.PROP_PRIORITY,
+                IslandNoticeConfig.PRIO_LOW,
+                prioVals,
+                prioLabels);
+        bindChoiceSummary(prioTitle, prioVals, prioLabels, IslandPage::prioritySummary);
+
         notiGroup.toggle(
                 I18n.t("点击展开大卡"),
                 I18n.t("点击胶囊展开通知详情，关闭则直接打开应用"),
@@ -243,7 +270,62 @@ final class IslandPage extends LinearLayout {
                 "0");
 
         notiGroup.setVisibility(notiOn ? VISIBLE : GONE);
-        ui.footer(this, I18n.t("自动排除常驻与实况通知，不抢占导航、通话或外卖等实况活动；实时生效无需重启。"));
+        ui.footer(this, I18n.t("自动排除常驻与实况通知，默认不抢占导航、通话或外卖等实况活动；实时生效无需重启。"));
+    }
+
+    private static String prioritySummary(String mode) {
+        String m = mode == null ? "" : mode.trim();
+        if (IslandNoticeConfig.PRIO_HIGH.equals(m)) {
+            return I18n.t("普通通知占主胶囊，实况退居副胶囊");
+        }
+        if (IslandNoticeConfig.PRIO_BALANCED.equals(m)) {
+            return I18n.t("与实况同级，按最新到达抢占主胶囊");
+        }
+        if (IslandNoticeConfig.PRIO_LOWEST.equals(m)) {
+            return I18n.t("低于实况与音乐，不抢占媒体播放");
+        }
+        return I18n.t("实况稳居主胶囊，普通通知居副胶囊");
+    }
+
+    /** 监听 Card.choice 右侧选中值变化并同步刷新行副标题。 */
+    private static void bindChoiceSummary(TextView titleView, String[] vals, String[] labels,
+                                          Function<String, String> summaryOf) {
+        if (titleView == null) return;
+        ViewParent textsParent = titleView.getParent();
+        if (!(textsParent instanceof LinearLayout)) return;
+        LinearLayout texts = (LinearLayout) textsParent;
+        if (texts.getChildCount() < 2 || !(texts.getChildAt(1) instanceof TextView)) return;
+        final TextView summaryView = (TextView) texts.getChildAt(1);
+
+        ViewParent rowParent = texts.getParent();
+        if (!(rowParent instanceof LinearLayout)) return;
+        LinearLayout row = (LinearLayout) rowParent;
+        if (row.getChildCount() < 2 || !(row.getChildAt(1) instanceof LinearLayout)) return;
+        LinearLayout right = (LinearLayout) row.getChildAt(1);
+        if (right.getChildCount() < 1 || !(right.getChildAt(0) instanceof TextView)) return;
+        TextView valueView = (TextView) right.getChildAt(0);
+
+        valueView.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (s == null) return;
+                String picked = s.toString();
+                for (int i = 0; i < labels.length && i < vals.length; i++) {
+                    if (picked.equals(labels[i])) {
+                        summaryView.setText(summaryOf.apply(vals[i]));
+                        return;
+                    }
+                }
+            }
+        });
     }
 
     private String noticeAppsSummary() {

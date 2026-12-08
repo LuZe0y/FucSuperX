@@ -1,5 +1,10 @@
 package io.github.luze0y.fucsuperx;
 
+import android.app.ActivityManager;
+import android.app.TaskInfo;
+import android.content.ComponentName;
+import android.content.Context;
+import android.os.UserHandle;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -12,6 +17,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -34,9 +41,21 @@ final class IslandNoticeConfig {
     static final String PROP_SUPPRESS_HU = "persist.land.island_noti_suppress_hu";
     static final String PROP_BIG_CARD = "persist.land.island_noti_big_card";
     static final String PROP_LOCKSCREEN = "persist.land.island_noti_lockscreen";
+    static final String PROP_PRIORITY = "persist.land.island_noti_priority";
 
     static final String MODE_ALL = "all";
     static final String MODE_CUSTOM = "custom";
+
+    /** 普通通知岛相对实况/音乐岛的优先级档位（与 IslandPage 共享契约）。 */
+    static final String PRIO_HIGH = "high";         // priority = 2，高于实况
+    static final String PRIO_BALANCED = "balanced"; // priority = 3，与实况同级 / 最新优先
+    static final String PRIO_LOW = "low";           // priority = 4，默认，低于实况
+    static final String PRIO_LOWEST = "lowest";     // priority = 5，最低，低于实况与音乐
+
+    static final int PRIORITY_LEVEL_HIGH = 2;
+    static final int PRIORITY_LEVEL_BALANCED = 3;
+    static final int PRIORITY_LEVEL_LOW = 4;
+    static final int PRIORITY_LEVEL_LOWEST = 5;
 
     static final int DURATION_MIN = 3;
     static final int DURATION_MAX = 15;
@@ -77,7 +96,7 @@ final class IslandNoticeConfig {
     static final class Snapshot {
         static final Snapshot DISABLED = new Snapshot(
                 false, false, true, Collections.emptySet(),
-                true, DURATION_DEF, true, true, false);
+                true, DURATION_DEF, true, true, false, PRIO_LOW);
 
         final boolean on;
         final boolean allowAll;
@@ -88,10 +107,11 @@ final class IslandNoticeConfig {
         final boolean suppressHu;
         final boolean bigCard;
         final boolean lockscreen;
+        final String priorityMode;
 
         Snapshot(boolean on, boolean allowAll, boolean custom, Set<String> pkgs,
                  boolean autoHide, int durationSec, boolean suppressHu,
-                 boolean bigCard, boolean lockscreen) {
+                 boolean bigCard, boolean lockscreen, String priorityMode) {
             this.on = on;
             this.allowAll = allowAll;
             this.custom = custom;
@@ -101,22 +121,78 @@ final class IslandNoticeConfig {
             this.suppressHu = suppressHu;
             this.bigCard = bigCard;
             this.lockscreen = lockscreen;
+            this.priorityMode = normalizePriorityMode(priorityMode);
+        }
+
+        int priorityLevel() {
+            return priorityLevelFor(priorityMode);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Snapshot)) return false;
+            Snapshot other = (Snapshot) o;
+            return on == other.on
+                    && allowAll == other.allowAll
+                    && custom == other.custom
+                    && autoHide == other.autoHide
+                    && durationSec == other.durationSec
+                    && suppressHu == other.suppressHu
+                    && bigCard == other.bigCard
+                    && lockscreen == other.lockscreen
+                    && priorityMode.equals(other.priorityMode)
+                    && Objects.equals(pkgs, other.pkgs);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(on, allowAll, custom, pkgs, autoHide, durationSec,
+                    suppressHu, bigCard, lockscreen, priorityMode);
         }
     }
 
     static final class CardItem {
         final String pkg;
+        final int userId;
         final String appName;
         final String title;
         final String body;
         final long whenMs;
 
         CardItem(String pkg, String appName, String title, String body, long whenMs) {
+            this(pkg, 0, appName, title, body, whenMs);
+        }
+
+        CardItem(String pkg, int userId, String appName, String title, String body, long whenMs) {
             this.pkg = pkg == null ? "" : pkg;
+            this.userId = Math.max(0, userId);
             this.appName = appName == null ? "" : appName;
             this.title = title == null ? "" : title;
             this.body = body == null ? "" : body;
             this.whenMs = whenMs;
+        }
+    }
+
+    /** 前台可见任务快照（用于精确比对 pkg + userId，兼容应用分身 999 / XSpace 666）。 */
+    static final class VisibleTask {
+        final String topPkg;
+        final String basePkg;
+        final int userId;
+
+        VisibleTask(String topPkg, String basePkg, int userId) {
+            this.topPkg = topPkg == null ? "" : topPkg;
+            this.basePkg = basePkg == null ? "" : basePkg;
+            this.userId = userId;
+        }
+
+        boolean matchesPackage(String pkg) {
+            if (pkg == null || pkg.isEmpty()) return false;
+            return pkg.equals(topPkg) || pkg.equals(basePkg);
+        }
+
+        boolean matches(String pkg, int uid) {
+            return userId == uid && matchesPackage(pkg);
         }
     }
 
@@ -153,6 +229,20 @@ final class IslandNoticeConfig {
     private static final AtomicBoolean SUBSCRIBED = new AtomicBoolean(false);
     private static final CopyOnWriteArrayList<ConfigListener> LISTENERS = new CopyOnWriteArrayList<>();
 
+    private static volatile Method mUserHandleOf;
+    private static volatile boolean userHandleOfResolved;
+    private static volatile Method mAtmGetService;
+    private static volatile boolean atmGetServiceResolved;
+    private static volatile Method mAtmGetTasks4;
+    private static volatile Method mAtmGetTasks3;
+    private static volatile boolean atmGetTasksResolved;
+    private static volatile Field fTaskUserId;
+    private static volatile Field fTaskIsVisible;
+    private static volatile Method mTaskIsVisible;
+    private static volatile Field fTaskTopActivity;
+    private static volatile Field fTaskBaseActivity;
+    private static volatile boolean taskFieldsResolved;
+
     private IslandNoticeConfig() {
     }
 
@@ -173,12 +263,15 @@ final class IslandNoticeConfig {
                             + " dur=" + next.durationSec
                             + " suppressHu=" + next.suppressHu
                             + " bigCard=" + next.bigCard
-                            + " lock=" + next.lockscreen);
-                    for (ConfigListener listener : LISTENERS) {
-                        try {
-                            listener.onConfigChanged(prev, next);
-                        } catch (Throwable t) {
-                            Log.w(TAG, "[IslandNotice] config listener failed", t);
+                            + " lock=" + next.lockscreen
+                            + " prio=" + next.priorityMode + "(" + next.priorityLevel() + ")");
+                    if (!prev.equals(next)) {
+                        for (ConfigListener listener : LISTENERS) {
+                            try {
+                                listener.onConfigChanged(prev, next);
+                            } catch (Throwable t) {
+                                Log.w(TAG, "[IslandNotice] config listener failed", t);
+                            }
                         }
                     }
                 }
@@ -209,7 +302,8 @@ final class IslandNoticeConfig {
                     Conf.get(PROP_DURATION, String.valueOf(DURATION_DEF)),
                     Conf.get(PROP_SUPPRESS_HU, "1"),
                     Conf.get(PROP_BIG_CARD, "1"),
-                    Conf.get(PROP_LOCKSCREEN, "0")
+                    Conf.get(PROP_LOCKSCREEN, "0"),
+                    Conf.get(PROP_PRIORITY, PRIO_LOW)
             );
         } catch (Throwable t) {
             Log.w(TAG, "[IslandNotice] reload failed, keeping previous snapshot", t);
@@ -220,7 +314,7 @@ final class IslandNoticeConfig {
     static void updateSnapshot(String onRaw, String modeRaw, String pkgsRaw,
                                String autoHideRaw, String durationRaw,
                                String suppressHuRaw, String bigCardRaw,
-                               String lockscreenRaw) {
+                               String lockscreenRaw, String priorityRaw) {
         boolean on = parseBool(onRaw, false);
         if (!on) {
             snapshot = Snapshot.DISABLED;
@@ -235,8 +329,26 @@ final class IslandNoticeConfig {
         boolean suppressHu = parseBool(suppressHuRaw, true);
         boolean bigCard = parseBool(bigCardRaw, true);
         boolean lockscreen = parseBool(lockscreenRaw, false);
+        String priorityMode = normalizePriorityMode(priorityRaw);
         snapshot = new Snapshot(true, allowAll, custom, pkgs,
-                autoHide, durationSec, suppressHu, bigCard, lockscreen);
+                autoHide, durationSec, suppressHu, bigCard, lockscreen, priorityMode);
+    }
+
+    static String normalizePriorityMode(String raw) {
+        if (raw == null) return PRIO_LOW;
+        String t = raw.trim().toLowerCase(Locale.ROOT);
+        if (PRIO_HIGH.equals(t)) return PRIO_HIGH;
+        if (PRIO_BALANCED.equals(t)) return PRIO_BALANCED;
+        if (PRIO_LOWEST.equals(t)) return PRIO_LOWEST;
+        return PRIO_LOW;
+    }
+
+    static int priorityLevelFor(String mode) {
+        String m = normalizePriorityMode(mode);
+        if (PRIO_HIGH.equals(m)) return PRIORITY_LEVEL_HIGH;
+        if (PRIO_BALANCED.equals(m)) return PRIORITY_LEVEL_BALANCED;
+        if (PRIO_LOWEST.equals(m)) return PRIORITY_LEVEL_LOWEST;
+        return PRIORITY_LEVEL_LOW;
     }
 
     private static boolean parseBool(String raw, boolean def) {
@@ -307,6 +419,9 @@ final class IslandNoticeConfig {
                     CardItem item = payload.items.get(i);
                     JSONObject itemObj = new JSONObject();
                     itemObj.put("pkg", item.pkg);
+                    if (item.userId > 0) {
+                        itemObj.put("u", item.userId);
+                    }
                     itemObj.put("app", truncate(item.appName, ITEM_APP_MAX_LEN));
                     itemObj.put("title", truncate(item.title, ITEM_TITLE_MAX_LEN));
                     itemObj.put("body", truncate(item.body, ITEM_BODY_MAX_LEN));
@@ -345,6 +460,7 @@ final class IslandNoticeConfig {
                     if (it == null) continue;
                     items.add(new CardItem(
                             it.optString("pkg", ""),
+                            it.optInt("u", 0),
                             it.optString("app", ""),
                             it.optString("title", ""),
                             it.optString("body", ""),
@@ -414,5 +530,159 @@ final class IslandNoticeConfig {
             throw new NoSuchMethodException(c.getName() + "." + name);
         }
         return m;
+    }
+
+    /** 构造指定 userId 的 UserHandle（优先反射 UserHandle.of，失败回退公开 API）。 */
+    static UserHandle userHandleOf(int userId) {
+        int safeUid = Math.max(0, userId);
+        try {
+            if (!userHandleOfResolved) {
+                userHandleOfResolved = true;
+                mUserHandleOf = findMethod(UserHandle.class, "of", int.class);
+            }
+            Method m = mUserHandleOf;
+            if (m != null) {
+                Object res = m.invoke(null, safeUid);
+                if (res instanceof UserHandle) return (UserHandle) res;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return UserHandle.getUserHandleForUid(safeUid * 100000);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 查询当前前台可见任务列表（含精确 TaskInfo.userId 与 isVisible）。
+     * 优先反射 ActivityTaskManager.getService().getTasks(10, true, false, 0)，
+     * 失败回退 ActivityManager.getRunningTasks(10)；异常或无法读取 userId/空结果时返回 null。
+     */
+    static List<VisibleTask> queryVisibleForegroundTasks(Context ctx) {
+        List<?> rawTasks = queryRawTasksFromAtm();
+        boolean fromRunningTasksFallback = false;
+        if (rawTasks == null || rawTasks.isEmpty()) {
+            rawTasks = queryRawTasksFromAm(ctx);
+            fromRunningTasksFallback = true;
+        }
+        if (rawTasks == null || rawTasks.isEmpty()) return null;
+
+        List<VisibleTask> out = null;
+        for (int i = 0; i < rawTasks.size(); i++) {
+            Object task = rawTasks.get(i);
+            if (task == null) continue;
+            try {
+                resolveTaskFieldsIfNeeded(task.getClass());
+                Field fUid = fTaskUserId;
+                if (fUid == null) continue;
+
+                Boolean vis = readTaskVisible(task);
+                if (vis != null) {
+                    if (!vis) continue;
+                } else if (fromRunningTasksFallback && i > 0) {
+                    continue;
+                }
+
+                int userId = fUid.getInt(task);
+                String topPkg = "";
+                String basePkg = "";
+                if (task instanceof TaskInfo) {
+                    TaskInfo ti = (TaskInfo) task;
+                    if (ti.topActivity != null) topPkg = ti.topActivity.getPackageName();
+                    if (ti.baseActivity != null) basePkg = ti.baseActivity.getPackageName();
+                } else {
+                    topPkg = readComponentPkg(fTaskTopActivity, task);
+                    basePkg = readComponentPkg(fTaskBaseActivity, task);
+                }
+                if ((topPkg == null || topPkg.isEmpty()) && (basePkg == null || basePkg.isEmpty())) {
+                    continue;
+                }
+                if (out == null) out = new ArrayList<>(4);
+                out.add(new VisibleTask(topPkg, basePkg, userId));
+            } catch (Throwable ignored) {
+            }
+        }
+        return (out == null || out.isEmpty()) ? null : out;
+    }
+
+    private static List<?> queryRawTasksFromAtm() {
+        try {
+            if (!atmGetServiceResolved) {
+                atmGetServiceResolved = true;
+                Class<?> cAtm = Class.forName("android.app.ActivityTaskManager");
+                mAtmGetService = findMethod(cAtm, "getService");
+            }
+            Method mSvc = mAtmGetService;
+            if (mSvc == null) return null;
+            Object svc = mSvc.invoke(null);
+            if (svc == null) return null;
+            if (!atmGetTasksResolved) {
+                atmGetTasksResolved = true;
+                Class<?> cSvc = svc.getClass();
+                mAtmGetTasks4 = findMethod(cSvc, "getTasks", int.class, boolean.class, boolean.class, int.class);
+                mAtmGetTasks3 = findMethod(cSvc, "getTasks", int.class, boolean.class, boolean.class);
+            }
+            Object res = null;
+            if (mAtmGetTasks4 != null) {
+                res = mAtmGetTasks4.invoke(svc, 10, Boolean.TRUE, Boolean.FALSE, 0);
+            } else if (mAtmGetTasks3 != null) {
+                res = mAtmGetTasks3.invoke(svc, 10, Boolean.TRUE, Boolean.FALSE);
+            }
+            return res instanceof List<?> ? (List<?>) res : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static List<?> queryRawTasksFromAm(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            ActivityManager am = ctx.getSystemService(ActivityManager.class);
+            if (am == null) return null;
+            return am.getRunningTasks(10);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void resolveTaskFieldsIfNeeded(Class<?> taskClass) {
+        if (taskFieldsResolved || taskClass == null) return;
+        fTaskUserId = findField(taskClass, "userId");
+        fTaskIsVisible = findField(taskClass, "isVisible");
+        if (fTaskIsVisible == null) {
+            mTaskIsVisible = findMethod(taskClass, "isVisible");
+        }
+        fTaskTopActivity = findField(taskClass, "topActivity");
+        fTaskBaseActivity = findField(taskClass, "baseActivity");
+        taskFieldsResolved = true;
+    }
+
+    private static Boolean readTaskVisible(Object task) {
+        try {
+            Field f = fTaskIsVisible;
+            if (f != null) return f.getBoolean(task);
+            Method m = mTaskIsVisible;
+            if (m != null) {
+                Object v = m.invoke(task);
+                if (v instanceof Boolean) return (Boolean) v;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String readComponentPkg(Field f, Object obj) {
+        if (f == null || obj == null) return "";
+        try {
+            Object v = f.get(obj);
+            if (v instanceof ComponentName) {
+                String p = ((ComponentName) v).getPackageName();
+                return p == null ? "" : p;
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 }

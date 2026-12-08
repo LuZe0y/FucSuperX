@@ -69,7 +69,6 @@ final class IslandNoticePoster {
 
     private static final String BUSINESS_NEW_SUPER_X = "BUSINESS_NEW_SUPER_X";
     private static final int ATOM_ISLAND_COMBINATION = 2;
-    private static final int PRIORITY_NORMAL_NOTI = 4; // 低于通话(1/2)与导航/实况/SuperX(3)
     private static final int OP_POST = 0;
     private static final int OP_DELETE = 2;
 
@@ -342,10 +341,12 @@ final class IslandNoticePoster {
                             Object a0 = chain.getArg(0);
                             if (a0 instanceof StatusBarNotification) {
                                 StatusBarNotification sbn = (StatusBarNotification) a0;
+                                int uid = resolveUserId(sbn);
                                 if ((s.lockscreen || !isKeyguardLocked())
+                                        && !isAppVisibleInForeground(currentContext(), sbn.getPackageName(), uid)
                                         && shouldHandleNotification(sbn, null, s)) {
                                     Log.i(TAG, "[IslandNotice] suppressHeadsUp pkg=" + sbn.getPackageName()
-                                            + " key=" + sbn.getKey());
+                                            + " u=" + uid + " key=" + sbn.getKey());
                                     return Integer.valueOf(-1);
                                 }
                             }
@@ -367,11 +368,15 @@ final class IslandNoticePoster {
     private static void onConfigChanged(Snapshot prev, Snapshot next) {
         if (prev.on && !next.on) {
             clearAllPostedIslandsAsync();
-        } else if (next.on && (prev.autoHide != next.autoHide
-                || prev.durationSec != next.durationSec
-                || prev.bigCard != next.bigCard
-                || prev.lockscreen != next.lockscreen)) {
-            refreshActiveQueueOnConfigChangeAsync(next);
+        } else if (next.on) {
+            boolean prioChanged = !prev.priorityMode.equals(next.priorityMode);
+            if (prev.autoHide != next.autoHide
+                    || prev.durationSec != next.durationSec
+                    || prev.bigCard != next.bigCard
+                    || prev.lockscreen != next.lockscreen
+                    || prioChanged) {
+                refreshActiveQueueOnConfigChangeAsync(next, prioChanged);
+            }
         }
     }
 
@@ -499,7 +504,16 @@ final class IslandNoticePoster {
 
             String pkg = sbn.getPackageName();
             int userId = resolveUserId(sbn);
-            Icon icon = extractSafeIcon(ctx, sbn);
+            if (isAppVisibleInForeground(ctx, pkg, userId)) {
+                synchronized (QUEUE_LOCK) {
+                    if (ACTIVE_QUEUE.remove(key) != null) {
+                        pruneExpiredLocked(System.currentTimeMillis());
+                        syncGroupIslandLocked(s, false);
+                    }
+                }
+                return;
+            }
+            Icon icon = extractSafeIcon(ctx, sbn, userId);
             PendingIntent clickPi = resolveClickIntent(ctx, sbn, key);
             long now = System.currentTimeMillis();
             long expireAt = s.autoHide ? (now + s.durationSec * 1000L) : Long.MAX_VALUE;
@@ -604,15 +618,33 @@ final class IslandNoticePoster {
         }
         Collections.reverse(newestFirst);
 
+        // 若队列中有非前台可见应用的通知，避免让正在前台可见的 (pkg, userId) 占据头位覆盖后台分身/其他应用胶囊
+        if (newestFirst.size() >= 2) {
+            List<IslandNoticeConfig.VisibleTask> fgTasks =
+                    IslandNoticeConfig.queryVisibleForegroundTasks(currentContext());
+            if (fgTasks != null && !fgTasks.isEmpty()) {
+                List<ActiveNotice> bgOnly = new ArrayList<>(newestFirst.size());
+                for (ActiveNotice n : newestFirst) {
+                    if (!isNoticeVisibleInTasks(n, fgTasks)) {
+                        bgOnly.add(n);
+                    }
+                }
+                if (!bgOnly.isEmpty()) {
+                    newestFirst = bgOnly;
+                }
+            }
+        }
+
         int count = newestFirst.size();
         ActiveNotice latest = newestFirst.get(0);
         ActiveNotice secondIconNotice = null;
         int secondIconIdx = -1;
         if (count >= 2) {
-            // 优先挑选不同应用的最新通知图标，其次回退第 2 条通知图标
+            // 优先挑选不同应用或不同分身用户 (pkg, userId) 的最新通知图标，其次回退第 2 条通知图标
             for (int i = 1; i < count; i++) {
                 ActiveNotice cand = newestFirst.get(i);
-                if (!TextUtils.equals(cand.pkg, latest.pkg) && cand.icon != null) {
+                if (!(TextUtils.equals(cand.pkg, latest.pkg) && cand.userId == latest.userId)
+                        && cand.icon != null) {
                     secondIconNotice = cand;
                     secondIconIdx = i;
                     break;
@@ -627,12 +659,13 @@ final class IslandNoticePoster {
 
         try {
             long now = System.currentTimeMillis();
+            int priority = s.priorityLevel();
             Object bean = ref.mBeanCreateDefault.invoke(null);
             ref.mBeanSetOperation.invoke(bean, OP_POST);
             ref.mBeanSetId.invoke(bean, IslandNoticeConfig.GROUP_ISLAND_ID);
             ref.mBeanSetBusinessKey.invoke(bean, BUSINESS_NEW_SUPER_X);
             ref.mBeanSetAtomIslandsType.invoke(bean, ATOM_ISLAND_COMBINATION);
-            ref.mBeanSetPriority.invoke(bean, PRIORITY_NORMAL_NOTI);
+            ref.mBeanSetPriority.invoke(bean, priority);
             ref.mBeanSetScrollRemove.invoke(bean, Boolean.TRUE);
             ref.mBeanSetSourcePkg.invoke(bean, latest.pkg);
             if (ref.mBeanSetLandingInfo != null) {
@@ -735,6 +768,7 @@ final class IslandNoticePoster {
                         ActiveNotice an = newestFirst.get(i);
                         items.add(new CardItem(
                                 an.pkg,
+                                an.userId,
                                 an.content.appName,
                                 an.content.title,
                                 an.content.bodyFull,
@@ -762,7 +796,8 @@ final class IslandNoticePoster {
             groupPosted = true;
             rescheduleExpiryLocked(now, s);
             Log.i(TAG, "[IslandNotice] posted id=" + IslandNoticeConfig.GROUP_ISLAND_ID + " count=" + count
-                    + " pkg=" + latest.pkg
+                    + " pkg=" + latest.pkg + " u=" + latest.userId
+                    + " prio=" + s.priorityMode + "(" + priority + ")"
                     + " leftTpl=" + leftTpl
                     + " autoHide=" + s.autoHide + " dur=" + s.durationSec
                     + " bigCard=" + s.bigCard + " lock=" + s.lockscreen);
@@ -792,12 +827,13 @@ final class IslandNoticePoster {
         runOnMain(task);
     }
 
-    private static void refreshActiveQueueOnConfigChangeAsync(Snapshot s) {
+    private static void refreshActiveQueueOnConfigChangeAsync(Snapshot s, boolean bumpNodeSeq) {
         if (sysuiRef == null) return;
         runOnMain(() -> {
             synchronized (QUEUE_LOCK) {
-                if (ACTIVE_QUEUE.isEmpty()) return;
                 long now = System.currentTimeMillis();
+                pruneExpiredLocked(now);
+                if (ACTIVE_QUEUE.isEmpty()) return;
                 List<ActiveNotice> updated = new ArrayList<>(ACTIVE_QUEUE.size());
                 for (ActiveNotice n : ACTIVE_QUEUE.values()) {
                     long newExp = s.autoHide ? (now + s.durationSec * 1000L) : Long.MAX_VALUE;
@@ -807,9 +843,34 @@ final class IslandNoticePoster {
                 for (ActiveNotice n : updated) {
                     ACTIVE_QUEUE.put(n.key, n);
                 }
-                syncGroupIslandLocked(s, false);
+                syncGroupIslandLocked(s, bumpNodeSeq);
             }
         });
+    }
+
+    /** 检查精确 (pkg, userId) 实例是否正在前台可见；查询异常安全回退 false。 */
+    static boolean isAppVisibleInForeground(Context ctx, String pkg, int userId) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        try {
+            List<IslandNoticeConfig.VisibleTask> tasks = IslandNoticeConfig.queryVisibleForegroundTasks(ctx);
+            if (tasks == null || tasks.isEmpty()) return false;
+            for (IslandNoticeConfig.VisibleTask t : tasks) {
+                if (t.matches(pkg, userId)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isNoticeVisibleInTasks(ActiveNotice n, List<IslandNoticeConfig.VisibleTask> tasks) {
+        if (n == null || tasks == null) return false;
+        for (IslandNoticeConfig.VisibleTask t : tasks) {
+            if (t.matches(n.pkg, n.userId)) return true;
+        }
+        return false;
     }
 
     private static Handler getMainHandler() {
@@ -1158,7 +1219,7 @@ final class IslandNoticePoster {
         }
     }
 
-    private static Icon extractSafeIcon(Context ctx, StatusBarNotification sbn) {
+    private static Icon extractSafeIcon(Context ctx, StatusBarNotification sbn, int userId) {
         Notification n = sbn.getNotification();
         String pkg = sbn.getPackageName();
 
@@ -1169,17 +1230,29 @@ final class IslandNoticePoster {
             if (bounded != null) return bounded;
         }
 
-        // 2. 应用全彩图标（深色液态玻璃与原生黑底均清晰辨识）
+        // 2. 应用全彩图标（深色液态玻璃与原生黑底均清晰辨识；分身用户叠加系统分身角标）
         if (pkg != null && !pkg.isEmpty()) {
-            Icon cached = APP_ICON_CACHE.get(pkg);
+            String cacheKey = pkg + ":" + userId;
+            Icon cached = APP_ICON_CACHE.get(cacheKey);
             if (cached != null) return cached;
             try {
-                Drawable d = ctx.getPackageManager().getApplicationIcon(pkg);
+                PackageManager pm = ctx.getPackageManager();
+                Drawable d = pm.getApplicationIcon(pkg);
+                if (d != null && userId > 0) {
+                    try {
+                        UserHandle uh = IslandNoticeConfig.userHandleOf(userId);
+                        if (uh != null) {
+                            Drawable badged = pm.getUserBadgedIcon(d, uh);
+                            if (badged != null) d = badged;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
                 Bitmap bmp = drawableToBitmap(d, IslandNoticeConfig.ICON_MAX_PX);
                 if (bmp != null) {
                     Icon icon = Icon.createWithBitmap(bmp);
                     if (APP_ICON_CACHE.size() > 128) APP_ICON_CACHE.clear();
-                    APP_ICON_CACHE.put(pkg, icon);
+                    APP_ICON_CACHE.put(cacheKey, icon);
                     return icon;
                 }
             } catch (Throwable ignored) {

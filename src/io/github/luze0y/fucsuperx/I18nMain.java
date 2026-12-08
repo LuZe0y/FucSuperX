@@ -144,6 +144,19 @@ final class I18nMain {
         m.put("超时后自动收起胶囊，关闭则常驻直到通知清除",
                 "Collapse pill after timeout; stays until dismissed when off");
         m.put("停留时长", "Display Duration");
+        m.put("通知优先级", "Notification Priority");
+        m.put("高于实况", "Above Live");
+        m.put("与实况同级", "Same as Live");
+        m.put("低于实况", "Below Live");
+        m.put("最低", "Lowest");
+        m.put("普通通知占主胶囊，实况退居副胶囊",
+                "Notifications take primary pill; Live Updates move to secondary");
+        m.put("与实况同级，按最新到达抢占主胶囊",
+                "Equal to Live Updates; newest arrival takes primary pill");
+        m.put("实况稳居主胶囊，普通通知居副胶囊",
+                "Live Updates stay primary; notifications use secondary");
+        m.put("低于实况与音乐，不抢占媒体播放",
+                "Below Live Updates and media playback");
         m.put("点击展开大卡", "Expand Card on Tap");
         m.put("点击胶囊展开通知详情，关闭则直接打开应用",
                 "Tap pill to expand details; opens app directly when off");
@@ -152,8 +165,8 @@ final class I18nMain {
                 "Hide system floating notifications to avoid duplicate popups");
         m.put("锁屏显示", "Show on Lock Screen");
         m.put("允许普通通知在锁屏状态上岛", "Allow regular notifications on Island when locked");
-        m.put("自动排除常驻与实况通知，不抢占导航、通话或外卖等实况活动；实时生效无需重启。",
-                "Automatically excludes ongoing and live notifications without interrupting navigation, calls, or deliveries. Takes effect immediately.");
+        m.put("自动排除常驻与实况通知，默认不抢占导航、通话或外卖等实况活动；实时生效无需重启。",
+                "Automatically excludes ongoing and live notifications; does not interrupt navigation, calls, or deliveries by default. Takes effect immediately.");
         m.put("应用列表（%d）", "Apps (%d)");
         m.put("未找到可用的应用", "No available apps found");
         m.put("勾选后即时生效；仅在「指定应用」模式下生效，自动排除常驻与实况通知。",
