@@ -1,4 +1,4 @@
-# FucSuperX 架构说明（v4.2.0）
+# FucSuperX 架构说明（v4.2.1）
 
 包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（36 个 Java 文件）。
 
@@ -112,7 +112,7 @@ flowchart TB
 拆分为配置/协议层、发送层与渲染层，隔离进程依赖：
 
 - **`IslandNoticeConfig`**（共享层）：无 UI/Xposed 依赖，承载跨进程共享配置键、不可变 `Snapshot`、胶囊协议常量（固定合并 ID `fsx_noti_group`）与 JSON v2 编解码。
-- **`IslandNoticePoster`**（`com.android.systemui` 插件 ClassLoader）：Hook `PluginNotificationListenerImpl.onNotificationPosted / onNotificationRemoved`，按规则过滤并维护多条活跃队列与自动收回定时器，组装 `IslandDataBean` 经 `IslandServiceProxy.postIslandDataBean` 推送/撤回；开启替代悬浮通知时 Hook `VivoSuperXNotificationPolicy.shouldHeadsUp` 返回 `-1`。
+- **`IslandNoticePoster`**（`com.android.systemui` 插件 ClassLoader）：Hook `PluginNotificationListenerImpl.onNotificationPosted / onNotificationRemoved`，按规则过滤并维护多条活跃队列与自动收回定时器，组装 `IslandDataBean` 经 `IslandServiceProxy.postIslandDataBean` 推送/撤回；开启替代悬浮通知时 Hook `VivoSuperXNotificationPolicy.shouldHeadsUp` 返回 `-1`。前台拦截按 `(pkg, userId)` 精确区分主应用与应用分身，避免跨空间误判不上岛；支持 4 档通知优先级热切换。
 - **`IslandNoticeRenderer`**（`com.vivo.systemuiplugin:island`）：Hook `IslandUtils.isClickable` / `AtomSideIslandTemplate` 放行点击展开；Hook `AtomMainIslandLeftTemplate` 渲染多条合并态「双图标叠层 + `(+N)` 药丸徽标」；在 `NewSuperXLoader.generateCardView` 中按 `businessFeature` JSON 构建透明底托原生详情大卡，经 `BigCardLoadUtils` 处理点击跳转。
 
 ## 4. 系统液态玻璃与通知中心子系统
@@ -138,12 +138,12 @@ flowchart TB
 
 - **状态栏液态玻璃胶囊（`SbCapsule` / `SbGlyph` / `SbReadouts`）**：
   - 挂载于 `PhoneStatusBarView`（及可选 `VivoKeyguardStatusBarView` 锁屏同步），将 `network_speed` / `mobile` / `wifi` / `airplane` 加入 `StatusIconContainer` 忽略槽位并隐藏原生电池（可选拦截 `Clock` 将时间移入右侧）。
-  - 自绘电量信号圆环（`SbGlyph`：圆环/三层环/双侧点/自定义）、网速与电池温度读数（`SbReadouts`）及独立液态玻璃背景。
+  - 自绘电量信号圆环（`SbGlyph`：圆环/三层环/双侧点/自定义）、网速与电池温度读数（`SbReadouts`）及独立液态玻璃背景；网速支持在自定义单行与系统原生双行样式间热切换。
   - 当原子岛展开造成空间挤压时，按优先级渐进隐藏次要图标 → 温度 → 网速 → 右侧时间（单窄胶囊下保留网速 + 温度），确保电池圆环不缩水且不越界。
 - **原生状态栏双卡信号堆叠（`SbSignalStack`）**：
   - 仅作用于顶栏与锁屏 `StatusIconContainer`（不触碰控制中心双行运营商信号）；当 `SbCapsule` 接管 `"mobile"` 槽位时自动跳过并完整还原，两者零冲突。
   - 保留卡 2 视图附着以持续接收 `MobileIconBinder` 更新，通过 Hook `ModernStatusBarView.isIconVisible()` 隐藏卡 2 槽位、复用原生容器排版与原子岛避让；在卡 1 宿主上绘制 `StackedSignalDrawable`（上排卡 1 四格竖条 + 下排卡 2 四颗圆角胶囊）。
-  - 仅在纯移动数据活跃（非 Wi-Fi 且移动数据开启）时，在信号格右侧以 iOS 轻中等字重自绘 `NetworkTypeDrawable`（`5G`/`5GA`/`4G` 等），与堆叠信号格顶底双边齐平；同时隐藏 `#inout_container` / `#mobile_in` / `#mobile_out` 上下数据箭头，退出堆叠时无损恢复。
+  - 仅在纯移动数据活跃（非 Wi-Fi 且移动数据开启）时，在信号格右侧以 iOS 轻中等字重自绘 `NetworkTypeDrawable`（`5G`/`5GA`/`4G` 等），与堆叠信号格顶底双边齐平，同时支持隐藏制式标、切换字体与缩放大小（80%~120%），并在原子岛挤压状态栏时自动隐藏制式标、保留堆叠信号格；同时隐藏 `#inout_container` / `#mobile_in` / `#mobile_out` 上下数据箭头，退出堆叠时无损恢复。
 
 ## 6. 设置首页入口与系统升级屏蔽
 

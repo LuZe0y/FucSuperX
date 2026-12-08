@@ -71,6 +71,7 @@ final class Pack {
                     {"sb_capsule_zone_mid", "WIFI"}, {"sb_capsule_zone_bot", "SIGNAL"},
                     {"sb_capsule_keyguard", "0"},
                     {"sb_capsule_dual_wifi", "1"},
+                    {"sb_capsule_speed_style", "custom"},
             },
     };
 

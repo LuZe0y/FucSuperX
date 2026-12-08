@@ -3,9 +3,12 @@ package io.github.luze0y.fucsuperx;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -28,9 +31,10 @@ final class StatusBarPage extends LinearLayout {
 
     private final SettingsActivity ui;
     private final int titleColor, secondaryColor, accent, surface;
-    private final TextView signalStackSummary;
+    private final TextView signalStackSummary, typeFontValue;
+    private final Card signalStackControls, signalTypeControls;
     private final LinearLayout controls;
-    private Card customControls, signalControls, centerControls, readoutSize, glassControls;
+    private Card customControls, signalControls, centerControls, speedStyleControls, readoutSize, glassControls;
     private Options styles, forms, scenes;
     private Preview preview;
     private TextView styleDescription;
@@ -58,6 +62,24 @@ final class StatusBarPage extends LinearLayout {
                 "",
                 SbSignalStack.PROP_ON,
                 "0");
+        signalStackControls = nativeCard.group();
+        signalStackControls.toggle(
+                I18n.t("隐藏网络制式"),
+                I18n.t("不显示右侧 5G/4G 标，仅保留堆叠信号格"),
+                SbSignalStack.PROP_HIDE_TYPE,
+                "0");
+        signalTypeControls = signalStackControls.group();
+        typeFontValue = ui.valueText();
+        signalTypeControls.row(
+                I18n.t("网络制式字体"),
+                I18n.t("跟随锁屏时同步锁屏字体"),
+                ui.withChevron(typeFontValue),
+                v -> showTypeFontPicker());
+        signalTypeControls.slider(
+                I18n.t("网络制式大小"),
+                I18n.t("调节右侧网络制式图标大小，缩放时保持居中平行"),
+                SbSignalStack.PROP_TYPE_SCALE,
+                "100", 80f, 120f, 5f, false, 0, "%");
 
         controls = new LinearLayout(ui);
         controls.setOrientation(VERTICAL);
@@ -146,6 +168,14 @@ final class StatusBarPage extends LinearLayout {
         Card card = ui.card(controls);
         card.toggle(I18n.t("时间移至右侧"), I18n.t("隐藏左侧时钟，显示在图标旁"), key("_clock_hide"), "0");
         card.toggle(I18n.t("网速"), I18n.t("上下行合计"), key("_speed"), "1");
+        speedStyleControls = card.group();
+        speedStyleControls.choice(
+                I18n.t("网速样式"),
+                I18n.t("使用系统原生网速或自定义单行样式"),
+                SbCapsule.PROP_SPEED_STYLE,
+                SbCapsule.SPEED_CUSTOM,
+                new String[]{SbCapsule.SPEED_CUSTOM, SbCapsule.SPEED_NATIVE},
+                new String[]{I18n.t("自定义"), I18n.t("系统原生")});
         card.toggle(I18n.t("电池温度"), null, key("_temp"), "1");
         readoutSize = card.group();
         readoutSize.slider(I18n.t("文字大小"), I18n.t("倍数"), key("_text"), "1", 0.6f, 1.4f, 0.05f, false, 2);
@@ -186,6 +216,11 @@ final class StatusBarPage extends LinearLayout {
                 : keyguard
                         ? I18n.t("关闭自定义状态栏或锁屏同步后生效")
                         : I18n.t("当前仅在锁屏生效，顶栏由自定义状态栏接管"));
+        boolean stackOn = ui.flag(SbSignalStack.PROP_ON, "0");
+        boolean hideType = ui.flag(SbSignalStack.PROP_HIDE_TYPE, "0");
+        signalStackControls.setVisibility(stackOn ? VISIBLE : GONE);
+        signalTypeControls.setVisibility(stackOn && !hideType ? VISIBLE : GONE);
+        typeFontValue.setText(fontLabel(Prop.get(SbSignalStack.PROP_TYPE_FONT, "sys")));
         controls.setVisibility(enabled ? VISIBLE : GONE);
         if (!enabled) return;
 
@@ -194,10 +229,13 @@ final class StatusBarPage extends LinearLayout {
         boolean custom = style == 4;
         showDualWifi = flag("_dual_wifi", true);
         boolean clock = flag("_clock_hide", false), speed = flag("_speed", true), temp = flag("_temp", true);
+        boolean customSpeed = speed && !SbCapsule.SPEED_NATIVE.equals(
+                Prop.get(SbCapsule.PROP_SPEED_STYLE, SbCapsule.SPEED_CUSTOM).trim());
         customControls.setVisibility(custom ? VISIBLE : GONE);
         signalControls.setVisibility(!custom || layout.hasSignal() ? VISIBLE : GONE);
         centerControls.setVisibility(flag("_center", false) ? VISIBLE : GONE);
-        readoutSize.setVisibility(clock || speed || temp ? VISIBLE : GONE);
+        speedStyleControls.setVisibility(speed ? VISIBLE : GONE);
+        readoutSize.setVisibility(clock || customSpeed || temp ? VISIBLE : GONE);
         glassControls.setVisibility(flag("_bg", false) ? VISIBLE : GONE);
         styles.select(style - 1);
         scenes.select(scene);
@@ -215,7 +253,7 @@ final class StatusBarPage extends LinearLayout {
         preview.update(style, layout, SAMPLES[scene],
                 number("_ring", 32f, 16f, 35f), number("_ring_w", 1f, .5f, 1.6f),
                 number("_dot_w", 1f, .5f, 1.6f), flag("_color", false),
-                clock, speed, temp, number("_text", 1f, .6f, 1.4f));
+                clock, customSpeed, temp, number("_text", 1f, .6f, 1.4f));
         int styleCount = styles.thumbnails.length;
         for (int i = 0; i < styleCount - 1; i++) {
             styles.thumbnails[i].showGlyph(i + 1, null, SAMPLES[0]);
@@ -250,6 +288,85 @@ final class StatusBarPage extends LinearLayout {
         flight.level = 18;
         flight.airplane = true;
         return new SbGlyph.Data[]{wlan, mobile, flight};
+    }
+
+    private static int fontIndex(String value) {
+        if (value == null || value.isEmpty()) return 0;
+        String bare = value.endsWith(".ttf") ? value.substring(0, value.length() - 4) : value;
+        String[] vals = SettingsActivity.CLOCK_FONT_VALUES;
+        for (int i = 0; i < vals.length; i++) {
+            if (vals[i].equalsIgnoreCase(value) || vals[i].equalsIgnoreCase(bare)) return i;
+        }
+        return -1;
+    }
+
+    private static String fontLabel(String value) {
+        String trimmed = value == null ? "" : value.trim();
+        String[] labels = SettingsActivity.clockFontLabels();
+        int idx = fontIndex(trimmed);
+        if (idx >= 0) return labels[idx];
+        if (trimmed.isEmpty()) return labels[0];
+        return trimmed.endsWith(".ttf") ? trimmed.substring(0, trimmed.length() - 4) : trimmed;
+    }
+
+    private void showTypeFontPicker() {
+        String[] vals = SettingsActivity.CLOCK_FONT_VALUES;
+        String[] labels = SettingsActivity.clockFontLabels();
+        int sel = fontIndex(Prop.get(SbSignalStack.PROP_TYPE_FONT, "sys").trim());
+
+        LinearLayout list = new LinearLayout(ui);
+        list.setOrientation(VERTICAL);
+        final SettingsActivity.GlassDialog[] dialogRef = new SettingsActivity.GlassDialog[1];
+        for (int i = 0; i < vals.length; i++) {
+            final int which = i;
+            boolean checked = i == sel;
+            LinearLayout row = new LinearLayout(ui);
+            row.setOrientation(HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(50));
+            row.setPadding(dp(10), dp(6), dp(10), dp(6));
+
+            StateListDrawable sl = new StateListDrawable();
+            GradientDrawable pressed = rounded(ui.pressColor(), 14);
+            sl.addState(new int[]{android.R.attr.state_pressed}, pressed);
+            sl.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
+            row.setBackground(sl);
+
+            LinearLayout badge = new LinearLayout(ui);
+            badge.setGravity(Gravity.CENTER);
+            badge.setBackground(rounded(checked ? (accent & 0xFFFFFF) | 0x1A000000 : surface, 8));
+            SettingsActivity.GlyphPreview sample = ui.new GlyphPreview(
+                    ui, "5G", SettingsActivity.previewFace(vals[i]), checked ? accent : titleColor, 17f);
+            badge.addView(sample, new LayoutParams(-2, dp(24)));
+            LayoutParams badgeLp = new LayoutParams(dp(50), dp(30));
+            badgeLp.rightMargin = dp(12);
+            row.addView(badge, badgeLp);
+
+            TextView name = ui.text(labels[i], 16, checked ? accent : titleColor, false);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(name, new LayoutParams(0, -2, 1f));
+
+            TextView check = ui.text("✓", 17, accent, true);
+            check.setVisibility(checked ? VISIBLE : INVISIBLE);
+            LayoutParams checkLp = new LayoutParams(-2, -2);
+            checkLp.leftMargin = dp(12);
+            row.addView(check, checkLp);
+
+            row.setOnClickListener(v -> {
+                if (dialogRef[0] != null) dialogRef[0].dismiss();
+                if (!ui.setSetting(SbSignalStack.PROP_TYPE_FONT, vals[which])) {
+                    ui.toast(I18n.t(SettingsActivity.WRITE_FAIL));
+                }
+            });
+            list.addView(row, new LayoutParams(-1, -2));
+        }
+
+        dialogRef[0] = ui.new DialogBuilder()
+                .setTitle(I18n.t("网络制式字体"))
+                .setView(list)
+                .setNegativeButton(I18n.t("取消"), null)
+                .show();
     }
 
     private static String key(String suffix) {

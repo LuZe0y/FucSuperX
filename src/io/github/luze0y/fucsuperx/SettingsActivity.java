@@ -546,14 +546,7 @@ public class SettingsActivity extends Activity {
         heading(I18n.t("字体"), true);
         c = card();
         c.fontCards(I18n.t("时间字体"), I18n.t("跟随锁屏时同步锁屏字体"), "persist.land.nc_clock_font", "sys",
-                new String[]{"sys", "lock", "vivoSansClockVF", "vivoSansClock-Bold", "vivoSansClock-Light",
-                        "vivoSansClockHAVF-OS7", "vivoSansClockHASerifVF-OS7", "vivoSansClockHASquareVF",
-                        "vivoSansClockRoundedVF", "vivoSansClockSerifVF", "vivoSansClockSlabVF",
-                        "vivoSansClockStencilVF", "vivoSansClockInlineVF", "vivoSansClockSilkVF",
-                        "vivoSansCondVF", "vivoSansCompVF"},
-                new String[]{I18n.t("系统默认"), I18n.t("跟随锁屏"), I18n.t("时钟 常规"), I18n.t("时钟 粗体"), I18n.t("时钟 细体"),
-                        "HA", I18n.t("HA 衬线"), I18n.t("HA 方形"), I18n.t("圆体"), I18n.t("衬线"), I18n.t("粗衬线"),
-                        I18n.t("镂空"), I18n.t("内线"), I18n.t("丝线"), I18n.t("窄体"), I18n.t("紧凑")});
+                CLOCK_FONT_VALUES, clockFontLabels());
         c.slider(I18n.t("字重"), I18n.t("仅自选字体生效"), "persist.land.nc_clock_wght", "-1", 100f, 900f, 50f, true, 0);
         buildNcTextGlass();
 
@@ -1818,17 +1811,37 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    static final String[] CLOCK_FONT_VALUES = {
+            "sys", "lock", "vivoSansClockVF", "vivoSansClock-Bold", "vivoSansClock-Light",
+            "vivoSansClockHAVF-OS7", "vivoSansClockHASerifVF-OS7", "vivoSansClockHASquareVF",
+            "vivoSansClockRoundedVF", "vivoSansClockSerifVF", "vivoSansClockSlabVF",
+            "vivoSansClockStencilVF", "vivoSansClockInlineVF", "vivoSansClockSilkVF",
+            "vivoSansCondVF", "vivoSansCompVF"
+    };
+
+    static String[] clockFontLabels() {
+        return new String[]{
+                I18n.t("系统默认"), I18n.t("跟随锁屏"), I18n.t("时钟 常规"), I18n.t("时钟 粗体"), I18n.t("时钟 细体"),
+                "HA", I18n.t("HA 衬线"), I18n.t("HA 方形"), I18n.t("圆体"), I18n.t("衬线"), I18n.t("粗衬线"),
+                I18n.t("镂空"), I18n.t("内线"), I18n.t("丝线"), I18n.t("窄体"), I18n.t("紧凑")
+        };
+    }
+
     /** 只按字形轮廓排版的预览文字，任何字体都在固定高度内居中。 */
-    private final class GlyphPreview extends View {
+    final class GlyphPreview extends View {
         private final String s;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final android.graphics.Rect b = new android.graphics.Rect();
 
         GlyphPreview(Context c, String s, Typeface tf, int color) {
+            this(c, s, tf, color, 26f);
+        }
+
+        GlyphPreview(Context c, String s, Typeface tf, int color, float sp) {
             super(c);
             this.s = s;
             p.setColor(color);
-            p.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 26,
+            p.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, sp,
                     getResources().getDisplayMetrics()));
             if (tf != null) p.setTypeface(tf);
             p.getTextBounds(s, 0, s.length(), b);
@@ -1863,7 +1876,7 @@ public class SettingsActivity extends Activity {
     private static final java.util.Map<String, Typeface> PREVIEW = new java.util.HashMap<>();
 
     /** 预览用字体，直接读 /system/fonts；系统默认 / 跟随锁屏返回 null（用默认字体）。 */
-    private static Typeface previewFace(String name) {
+    static Typeface previewFace(String name) {
         if (name == null || !name.matches("[A-Za-z0-9_.-]+") || "sys".equals(name) || "lock".equals(name)) return null;
         if (PREVIEW.containsKey(name)) return PREVIEW.get(name);
         Typeface tf = null;
@@ -1876,7 +1889,7 @@ public class SettingsActivity extends Activity {
         return tf;
     }
 
-    private TextView valueText() {
+    TextView valueText() {
         TextView t = text("", 14.5f, cSummary, false);
         t.setSingleLine(true);
         t.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1885,7 +1898,7 @@ public class SettingsActivity extends Activity {
         return t;
     }
 
-    private View withChevron(View value) {
+    View withChevron(View value) {
         LinearLayout l = new LinearLayout(this);
         l.setGravity(Gravity.CENTER_VERTICAL);
         if (value != null) l.addView(value);
@@ -2263,6 +2276,10 @@ public class SettingsActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    int pressColor() {
+        return cPress;
+    }
+
     // ---------------- 关于 / 检查更新 ----------------
     static final String REPO = "LuZe0y/FucSuperX";
     static final String COOLAPK_UID = "912067";
@@ -2317,7 +2334,7 @@ public class SettingsActivity extends Activity {
      * 主按钮蓝底在上。卡片为液态玻璃材质 + 半透明底色（见 GlassCard）。
      * 系统不支持材质时退回实色圆角卡片。用法与 AlertDialog.Builder 相同。
      */
-    private final class DialogBuilder {
+    final class DialogBuilder {
         CharSequence title, message;
         View view;
         CharSequence[] items;
@@ -2409,7 +2426,7 @@ public class SettingsActivity extends Activity {
      * 对话框画在本页窗口里（加到 DecorView 上的遮罩层 + 卡片），而不是单独的 Dialog 窗口：
      * 液态玻璃材质在独立的对话框窗口里采样不到下层内容（实测整张卡片透明），在本窗口内与顶栏、按钮一样正常。
      */
-    private final class GlassDialog implements android.content.DialogInterface {
+    final class GlassDialog implements android.content.DialogInterface {
         final boolean cancelable;
         private final FrameLayout root;
         private final View scrim;

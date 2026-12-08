@@ -94,6 +94,10 @@ import static io.github.luze0y.fucsuperx.SbGlyph.NET_WIFI;
  *   sb_capsule_alpha 整体不透明度   sb_capsule_refr / _refr_r 折射强度 / 范围   sb_capsule_light / _light_w 边缘高光强度 / 宽度
  */
 final class SbCapsule {
+    static final String PROP_SPEED_STYLE = "persist.land.sb_capsule_speed_style";
+    static final String SPEED_CUSTOM = "custom";
+    static final String SPEED_NATIVE = "native";
+
     private static final String TAG = "FucSuperX";
     private static final String SYSUI = "com.android.systemui";
     private static final String PSBV = "com.android.systemui.statusbar.phone.PhoneStatusBarView";
@@ -103,8 +107,10 @@ final class SbCapsule {
     private static final String BATTERY = "com.vivo.systemui.battery.VivoBatteryMeterView";
     private static final String CLOCK = "com.android.systemui.statusbar.policy.Clock";
     private static final String DARK = "com.android.systemui.plugins.DarkIconDispatcher";
-    /** 由胶囊接管、从图标容器隐藏的槽位。其余图标保持原生显示并被胶囊包住。 */
-    private static final String[] HIDE = {"network_speed", "mobile", "wifi", "airplane"};
+    private static final String SLOT_NETWORK_SPEED = "network_speed";
+    /** 由胶囊接管、从图标容器隐藏的槽位（原生网速模式下动态放行 network_speed）。 */
+    private static final String[] HIDE_WITH_SPEED = {SLOT_NETWORK_SPEED, "mobile", "wifi", "airplane"};
+    private static final String[] HIDE_WITHOUT_SPEED = {"mobile", "wifi", "airplane"};
     private static final String ACTION_DDS = "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED";
     private static final int CT = 2;
     private static final int TONE_DARK = 0x1C1C20, TONE_LIGHT = 0xF4F4F7;
@@ -113,6 +119,7 @@ final class SbCapsule {
 
     private final XposedModule module;
     private volatile boolean on = true, glassOn = false, hideClock = false, showSpeed = true, showTemp = true, colorful = false;
+    private volatile String speedStyle = SPEED_CUSTOM;
     private volatile String tone = "auto";
     private int style = 1;
     private SbGlyph.Layout layout;
@@ -144,7 +151,7 @@ final class SbCapsule {
 
     private Field fIgnored, fIsland, fAvoidTx, fSafetyMargin, fLayoutStates;
     private Field fStateVis, fStateX, fStateAlpha, fStateIslandAnim;
-    private Method mIconVisible, mSlot;
+    private Method mIconVisible, mSlot, mGetViewState;
     private Method mGetTint, mInAreas;
     private WeakReference<View> wPsbv = new WeakReference<>(null), wBattery = new WeakReference<>(null),
             wClock = new WeakReference<>(null), wEndSide = new WeakReference<>(null),
@@ -159,14 +166,16 @@ final class SbCapsule {
 
     // 原子岛挤压状态（主线程访问）
     private int squeezeTier = TIER_FULL;
-    private int pendingRecoverTier = -1;
+    private boolean nativeSpeedYielded;
+    private float lastNativeSpeedW;
+    private int pendingRecoverRank = -1;
     private boolean islandActive;
     private float islandEdgeScreen = Float.NaN;
     private float lastIslandEdge = Float.NaN;
     private final Runnable recoverTick = () -> {
-        int target = pendingRecoverTier;
-        pendingRecoverTier = -1;
-        if (!on || target < 0 || target >= squeezeTier) return;
+        int target = pendingRecoverRank;
+        pendingRecoverRank = -1;
+        if (!on || target < 0 || target >= currentSqueezeRank()) return;
         syncSqueeze(true);
     };
 
@@ -223,6 +232,7 @@ final class SbCapsule {
         fAvoidTx = findField(sic, "mAvoidTranslationX"); // BlockableLinearLayout：原子岛相对屏幕中心的水平偏移
         fSafetyMargin = findField(sic, "mIslandSafetyMargin"); // BlockableLinearLayout：系统原子岛避让安全间距
         fLayoutStates = findField(sic, "mLayoutStates");
+        mGetViewState = findMethod(sic, "getViewStateFromChild", View.class);
         try {
             Class<?> iconState = cl.loadClass(SIC + "$StatusIconState");
             fStateVis = findField(iconState, "visibleState");
@@ -265,7 +275,7 @@ final class SbCapsule {
         Method measure = sic.getDeclaredMethod("onMeasure", int.class, int.class);
         module.hook(measure).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object v = chain.getThisObject();
-            if (v == wIcons.get()) syncIgnored((ViewGroup) v, on, added, false);
+            if (v == wIcons.get()) syncIgnored((ViewGroup) v, on, shouldHideNativeSpeedTop(), added, false);
             else if (keyguardBar != null) keyguardBar.beforeMeasure(v);
             return chain.proceed();
         });
@@ -371,6 +381,8 @@ final class SbCapsule {
         glassOn = flag("sb_capsule_bg", false);
         hideClock = flag("sb_capsule_clock_hide", false);
         showSpeed = flag("sb_capsule_speed", true);
+        String ss = Conf.get(PROP_SPEED_STYLE, SPEED_CUSTOM).trim();
+        speedStyle = SPEED_NATIVE.equals(ss) ? SPEED_NATIVE : SPEED_CUSTOM;
         showTemp = flag("sb_capsule_temp", true);
         colorful = flag("sb_capsule_color", false);
         String t = Conf.get("persist.land.sb_capsule_tone", "auto").trim();
@@ -402,6 +414,27 @@ final class SbCapsule {
 
     private static float num(String key, float def, float min, float max) {
         return SbGlyph.number(Conf.get("persist.land." + key, String.valueOf(def)), def, min, max);
+    }
+
+    private boolean useNativeSpeed() {
+        return showSpeed && SPEED_NATIVE.equals(speedStyle);
+    }
+
+    private boolean useCustomSpeed() {
+        return showSpeed && !SPEED_NATIVE.equals(speedStyle);
+    }
+
+    private boolean shouldHideNativeSpeedTop() {
+        return !useNativeSpeed() || nativeSpeedYielded;
+    }
+
+    private static int squeezeRank(int tier, boolean nativeYield, boolean nativeMode) {
+        if (!nativeMode) return tier;
+        return tier > TIER_FULL ? tier + 1 : (nativeYield ? 1 : 0);
+    }
+
+    private int currentSqueezeRank() {
+        return squeezeRank(squeezeTier, nativeSpeedYielded, useNativeSpeed());
     }
 
     private boolean lightTone() {
@@ -459,6 +492,8 @@ final class SbCapsule {
         hidBattery = false;
         cancelRecover();
         squeezeTier = TIER_FULL;
+        nativeSpeedYielded = false;
+        lastNativeSpeedW = 0f;
         islandActive = false;
         islandEdgeScreen = Float.NaN;
         lastIslandEdge = Float.NaN;
@@ -493,11 +528,15 @@ final class SbCapsule {
         bg.setVisibility(on ? View.VISIBLE : View.GONE);
         if (!on) {
             squeezeTier = TIER_FULL;
+            nativeSpeedYielded = false;
+            lastNativeSpeedW = 0f;
             islandActive = false;
             islandEdgeScreen = Float.NaN;
             lastIslandEdge = Float.NaN;
             cap.setTranslationX(0f);
             cap.setSqueezeTier(TIER_FULL, false);
+        } else if (!useNativeSpeed()) {
+            nativeSpeedYielded = false;
         }
         ViewGroup.LayoutParams p = cap.getLayoutParams();
         if (p instanceof LinearLayout.LayoutParams) {
@@ -518,7 +557,7 @@ final class SbCapsule {
                 selfSet = false;
             }
         }
-        syncIgnored(icons, on, added, true);
+        syncIgnored(icons, on, shouldHideNativeSpeedTop(), added, true);
         cap.reload();
         if (on) syncSqueeze(true);
         else icons.requestLayout();
@@ -596,7 +635,7 @@ final class SbCapsule {
     // ---------------- 原子岛挤压避让 ----------------
 
     private void cancelRecover() {
-        pendingRecoverTier = -1;
+        pendingRecoverRank = -1;
         MAIN.removeCallbacks(recoverTick);
     }
 
@@ -671,20 +710,39 @@ final class SbCapsule {
         if (h <= 0) return false;
         cap.ensureTierWidths(h);
 
-        int wantDown = cap.pickTier(availW);
+        boolean nativeMode = useNativeSpeed();
+        View nativeSpeedView = nativeMode ? findNativeSpeedChild(icons) : null;
+        boolean nativeSpeedPresent = nativeSpeedView != null
+                && (iconVisibleOf(nativeSpeedView) || (nativeSpeedYielded && lastNativeSpeedW > 0f));
+        float nativeNeedW = nativeSpeedPresent ? measureNativeSpeedWidth(icons, nativeSpeedView) : 0f;
+        float tier0W = cap.tierWidth(TIER_FULL);
+
+        int capTierDown = cap.pickTier(availW);
+        boolean yieldDown = nativeMode && (capTierDown > TIER_FULL
+                || (active && nativeSpeedPresent && tier0W + nativeNeedW > availW + 0.5f));
+        int curRank = squeezeRank(squeezeTier, nativeSpeedYielded, nativeMode);
+        int downRank = squeezeRank(capTierDown, yieldDown, nativeMode);
+
         int nextTier = squeezeTier;
-        if (wantDown > squeezeTier) {
+        boolean nextNativeYield = nativeMode && nativeSpeedYielded;
+        if (downRank > curRank) {
             cancelRecover();
-            nextTier = wantDown;
-        } else if (wantDown < squeezeTier) {
+            nextTier = capTierDown;
+            nextNativeYield = yieldDown;
+        } else if (downRank < curRank) {
             float hyst = active ? px(ps, RECOVER_HYST_DP) : 0f;
-            int wantUp = cap.pickTier(Math.max(0f, availW - hyst));
-            if (wantUp < squeezeTier) {
+            float availUp = Math.max(0f, availW - hyst);
+            int capTierUp = cap.pickTier(availUp);
+            boolean yieldUp = nativeMode && (capTierUp > TIER_FULL
+                    || (active && nativeSpeedPresent && tier0W + nativeNeedW > availUp + 0.5f));
+            int upRank = squeezeRank(capTierUp, yieldUp, nativeMode);
+            if (upRank < curRank) {
                 if (allowRecoverNow) {
                     cancelRecover();
-                    nextTier = wantUp;
-                } else if (pendingRecoverTier != wantUp) {
-                    pendingRecoverTier = wantUp;
+                    nextTier = capTierUp;
+                    nextNativeYield = yieldUp;
+                } else if (pendingRecoverRank != upRank) {
+                    pendingRecoverRank = upRank;
                     MAIN.removeCallbacks(recoverTick);
                     MAIN.postDelayed(recoverTick, RECOVER_DELAY_MS);
                 }
@@ -696,26 +754,33 @@ final class SbCapsule {
         }
 
         boolean tierChanged = nextTier != squeezeTier;
+        boolean nativeYieldChanged = nextNativeYield != nativeSpeedYielded;
         if (tierChanged) {
             squeezeTier = nextTier;
             cap.setSqueezeTier(nextTier, true);
         }
-        if (tierChanged || edgeChanged) {
+        if (nativeYieldChanged) {
+            nativeSpeedYielded = nextNativeYield;
+            syncIgnored(icons, on, shouldHideNativeSpeedTop(), added, true);
+        }
+        if (tierChanged || nativeYieldChanged || edgeChanged) {
             lastIslandEdge = active ? edge : Float.NaN;
             if (!icons.isLayoutRequested()) icons.requestLayout();
             Bg bg = wBg.get();
             if (bg != null) bg.invalidate();
         }
-        return tierChanged && cap.isLayoutRequested();
+        return (tierChanged && cap.isLayoutRequested()) || (nativeYieldChanged && icons.isLayoutRequested());
     }
 
     /**
      * 在 StatusIconContainer.calculateIconTranslations() 之后执行：
-     * 当 Cap 已隐藏任一读数（squeezeTier > 0），或某原生图标侵入原子岛安全边界时，优先让步隐藏该次要图标。
+     * - 优先级 1：次要非网速图标优先让步；
+     * - 优先级 2（原生网速模式）：原生 network_speed 在电池温度之前让步（由 nativeSpeedYielded 驱动）；
+     * - 当 Cap 已隐藏任一读数（squeezeTier > 0）或 nativeSpeedYielded 为 true 时，隐藏 statusIcons 中的全部图标。
      */
     private void applyIconPriorityYield(ViewGroup icons) {
         if (fLayoutStates == null || fStateVis == null || fStateX == null) return;
-        if (squeezeTier == TIER_FULL && !islandActive) return;
+        if (squeezeTier == TIER_FULL && !nativeSpeedYielded && !islandActive) return;
         List<?> states;
         try {
             Object raw = fLayoutStates.get(icons);
@@ -729,17 +794,43 @@ final class SbCapsule {
         icons.getLocationOnScreen(locA);
         float iconsLeft0 = locA[0] - icons.getTranslationX();
         boolean rtl = icons.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
-        boolean hideAll = squeezeTier > TIER_FULL;
+        boolean hideAll = squeezeTier > TIER_FULL || nativeSpeedYielded;
         boolean checkEdge = !hideAll && islandActive && !Float.isNaN(islandEdgeScreen);
+        Object netSpeedState = null;
+        boolean yieldMinorBeforeSpeed = false;
+        if (checkEdge && useNativeSpeed()) {
+            View netSpeedView = findNativeSpeedChild(icons);
+            if (netSpeedView != null) {
+                netSpeedState = viewStateOf(icons, netSpeedView);
+                if (netSpeedState != null) {
+                    try {
+                        if (fStateVis.getInt(netSpeedState) == ICON_STATE_HIDDEN) {
+                            yieldMinorBeforeSpeed = true;
+                        } else {
+                            float sx = fStateX.getFloat(netSpeedState);
+                            yieldMinorBeforeSpeed = rtl
+                                    ? (iconsLeft0 + sx > islandEdgeScreen)
+                                    : (iconsLeft0 + sx < islandEdgeScreen);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
         try {
             for (int i = 0; i < n; i++) {
                 Object st = states.get(i);
                 if (st == null) continue;
                 if (fStateVis.getInt(st) == ICON_STATE_HIDDEN) continue;
+                boolean isNetSpeed = netSpeedState != null && st == netSpeedState;
                 boolean yield = hideAll;
                 if (!yield && checkEdge) {
-                    float x = fStateX.getFloat(st);
-                    yield = rtl ? (iconsLeft0 + x > islandEdgeScreen) : (iconsLeft0 + x < islandEdgeScreen);
+                    if (!isNetSpeed && yieldMinorBeforeSpeed) {
+                        yield = true;
+                    } else {
+                        float x = fStateX.getFloat(st);
+                        yield = rtl ? (iconsLeft0 + x > islandEdgeScreen) : (iconsLeft0 + x < islandEdgeScreen);
+                    }
                 }
                 if (yield) {
                     fStateVis.setInt(st, ICON_STATE_HIDDEN);
@@ -748,6 +839,63 @@ final class SbCapsule {
                 }
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private String slotOf(View child) {
+        if (child == null || mSlot == null) return null;
+        try {
+            Object s = mSlot.invoke(child);
+            return s instanceof String ? (String) s : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private boolean iconVisibleOf(View child) {
+        if (child == null) return false;
+        if (mIconVisible != null) {
+            try {
+                return Boolean.TRUE.equals(mIconVisible.invoke(child));
+            } catch (Throwable ignored) {
+            }
+        }
+        return child.getVisibility() == View.VISIBLE;
+    }
+
+    private View findNativeSpeedChild(ViewGroup icons) {
+        if (icons == null) return null;
+        for (int i = 0, n = icons.getChildCount(); i < n; i++) {
+            View ch = icons.getChildAt(i);
+            if (SLOT_NETWORK_SPEED.equals(slotOf(ch))) return ch;
+        }
+        return null;
+    }
+
+    private float measureNativeSpeedWidth(ViewGroup icons, View child) {
+        if (child != null) {
+            int w = child.getWidth() > 0 ? child.getWidth() : child.getMeasuredWidth();
+            if (w > 0) {
+                int extra = 0;
+                ViewGroup.LayoutParams lp = child.getLayoutParams();
+                if (lp instanceof ViewGroup.MarginLayoutParams) {
+                    ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                    extra = mlp.leftMargin + mlp.rightMargin;
+                }
+                lastNativeSpeedW = w + extra + px(icons, 4f);
+                return lastNativeSpeedW;
+            }
+        }
+        return lastNativeSpeedW > 0f ? lastNativeSpeedW : px(icons, 36f);
+    }
+
+    private Object viewStateOf(ViewGroup icons, View child) {
+        if (mGetViewState == null || child == null) return null;
+        try {
+            Object target = Modifier.isStatic(mGetViewState.getModifiers()) ? null : icons;
+            return mGetViewState.invoke(target, child);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -817,7 +965,7 @@ final class SbCapsule {
     }
 
     @SuppressWarnings("unchecked")
-    private void syncIgnored(ViewGroup icons, boolean hide, Set<String> added, boolean relayout) {
+    private void syncIgnored(ViewGroup icons, boolean hide, boolean hideSpeed, Set<String> added, boolean relayout) {
         Set<String> set;
         try {
             set = (Set<String>) fIgnored.get(icons);
@@ -827,17 +975,24 @@ final class SbCapsule {
         if (set == null) return;
         boolean changed = false;
         if (hide) {
-            for (String s : HIDE) {
+            String[] slots = hideSpeed ? HIDE_WITH_SPEED : HIDE_WITHOUT_SPEED;
+            for (String s : slots) {
                 if (set.add(s)) {
                     added.add(s);
                     changed = true;
                 }
             }
+            if (!hideSpeed && added.remove(SLOT_NETWORK_SPEED)) {
+                changed |= set.remove(SLOT_NETWORK_SPEED);
+            }
         } else if (!added.isEmpty()) {
             for (String s : added) changed |= set.remove(s);
             added.clear();
         }
-        if (changed && relayout) icons.requestLayout();
+        if (changed && relayout) {
+            icons.requestLayout();
+            icons.invalidate();
+        }
     }
 
     private void attachKeyguard(View header, Class<?> iconContainerClass) {
@@ -899,18 +1054,20 @@ final class SbCapsule {
                 batteryVisibility = -1;
                 Log.i(TAG, "sb capsule: keyguard icons restored");
             }
-            syncIgnored(right, enabled, added, true);
-            if (left != null) syncIgnored(left, enabled, leftAdded, true);
+            boolean hideSpeed = !useNativeSpeed();
+            syncIgnored(right, enabled, hideSpeed, added, true);
+            if (left != null) syncIgnored(left, enabled, hideSpeed, leftAdded, true);
         }
 
         void beforeMeasure(Object container) {
             if (cap.get() == null) return;
+            boolean hideSpeed = !useNativeSpeed();
             if (container == icons.get()) {
-                syncIgnored((ViewGroup) container, true, added, false);
+                syncIgnored((ViewGroup) container, true, hideSpeed, added, false);
                 View bat = battery.get();
                 if (bat != null) hideBattery(bat);
             } else if (container == leftIcons.get()) {
-                syncIgnored((ViewGroup) container, true, leftAdded, false);
+                syncIgnored((ViewGroup) container, true, hideSpeed, leftAdded, false);
             }
         }
 
@@ -1092,7 +1249,7 @@ final class SbCapsule {
                 ViewGroup icons = wIcons.get();
                 if (!rtl) {
                     float contentLeft = capLeft + cap.contentLeft();
-                    if (squeezeTier == TIER_FULL && icons != null) {
+                    if (squeezeTier == TIER_FULL && !nativeSpeedYielded && icons != null) {
                         for (int i = 0, n = icons.getChildCount(); i < n; i++) {
                             View ch = icons.getChildAt(i);
                             if (ch.getVisibility() == VISIBLE && ch.getAlpha() > 0.05f && ch.getWidth() > 0) {
@@ -1107,7 +1264,7 @@ final class SbCapsule {
                     else tmpRegion.set(l, 0, r, getHeight());
                 } else {
                     float contentRight = capRight - cap.contentLeft();
-                    if (squeezeTier == TIER_FULL && icons != null) {
+                    if (squeezeTier == TIER_FULL && !nativeSpeedYielded && icons != null) {
                         for (int i = 0, n = icons.getChildCount(); i < n; i++) {
                             View ch = icons.getChildAt(i);
                             if (ch.getVisibility() == VISIBLE && ch.getAlpha() > 0.05f && ch.getWidth() > 0) {
@@ -1254,18 +1411,26 @@ final class SbCapsule {
             glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
             float glyphW = glyph.width();
             float rPadR = h * 0.12f;
+            boolean customSpeed = useCustomSpeed();
+            boolean nativeSpeed = useNativeSpeed();
             tierCount = 0;
-            // 档 0：用户完整配置（原字号与标准边距）
-            addTier(hideClock, showSpeed, showTemp, false, h, glyphW, rPadR, true);
-            if (hideClock) {
-                if (showSpeed && showTemp) addTier(true, true, false, true, h, glyphW, rPadR, false);
+            // 档 0：用户完整配置（原字号与标准边距；原生网速模式下 Cap 不画自定义网速）
+            addTier(hideClock, customSpeed, showTemp, false, h, glyphW, rPadR, true);
+            if (nativeSpeed) {
+                if (hideClock) {
+                    if (showTemp) addTier(true, false, false, true, h, glyphW, rPadR, false);
+                } else if (showTemp) {
+                    addTier(false, false, true, true, h, glyphW, rPadR, false);
+                }
+            } else if (hideClock) {
+                if (customSpeed && showTemp) addTier(true, true, false, true, h, glyphW, rPadR, false);
                 addTier(true, false, false, true, h, glyphW, rPadR, false);
-                if (showSpeed && showTemp) addTier(false, true, true, true, h, glyphW, rPadR, false);
-                else if (showSpeed) addTier(false, true, false, true, h, glyphW, rPadR, false);
+                if (customSpeed && showTemp) addTier(false, true, true, true, h, glyphW, rPadR, false);
+                else if (customSpeed) addTier(false, true, false, true, h, glyphW, rPadR, false);
                 if (showTemp) addTier(false, false, true, true, h, glyphW, rPadR, false);
             } else {
-                if (showSpeed && showTemp) addTier(false, true, true, true, h, glyphW, rPadR, false);
-                else if (showSpeed) addTier(false, true, false, true, h, glyphW, rPadR, false);
+                if (customSpeed && showTemp) addTier(false, true, true, true, h, glyphW, rPadR, false);
+                else if (customSpeed) addTier(false, true, false, true, h, glyphW, rPadR, false);
                 if (showTemp) addTier(false, false, true, true, h, glyphW, rPadR, false);
             }
             // 末档：纯电池圆环（永不缩放，始终兜底）
@@ -1275,6 +1440,12 @@ final class SbCapsule {
                 squeezeTier = capSqueezeTier;
             }
             applyReadoutsForTier(h, capSqueezeTier);
+        }
+
+        float tierWidth(int tier) {
+            if (tierCount <= 0) return 0f;
+            int t = Math.max(0, Math.min(tier, tierCount - 1));
+            return tierW[t];
         }
 
         private void addTier(boolean c, boolean s, boolean tp, boolean compact,
@@ -1308,7 +1479,7 @@ final class SbCapsule {
 
         private void applyReadoutsForTier(int h, int tier) {
             if (tierCount <= 0) {
-                readouts.configure(h, textK, hideClock, showSpeed, showTemp, false);
+                readouts.configure(h, textK, hideClock, useCustomSpeed(), showTemp, false);
                 return;
             }
             int t = Math.max(0, Math.min(tier, tierCount - 1));
@@ -1329,7 +1500,7 @@ final class SbCapsule {
         private final Runnable tick = new Runnable() {
             @Override
             public void run() {
-                if (!on || !showSpeed) {
+                if (!on || !useCustomSpeed()) {
                     lastBytes = -1;
                     return;
                 }
@@ -1542,7 +1713,7 @@ final class SbCapsule {
                 updateTime();
                 lastBytes = -1;
                 removeCallbacks(tick);
-                if (on && showSpeed) post(tick);
+                if (on && useCustomSpeed()) post(tick);
             }
         }
 
@@ -1624,7 +1795,7 @@ final class SbCapsule {
             lastBytes = -1;
             if (!keyguard) {
                 removeCallbacks(tick);
-                if (on && showSpeed && isAttachedToWindow()) post(tick);
+                if (on && useCustomSpeed() && isAttachedToWindow()) post(tick);
             }
             updateTime();
             requestLayout();
@@ -1741,7 +1912,7 @@ final class SbCapsule {
         }
 
         private void sampleSpeed() {
-            if (!on || !showSpeed) return;
+            if (!on || !useCustomSpeed()) return;
             Display d = getDisplay();
             if (d == null || d.getState() != Display.STATE_ON || !isShown()) {
                 lastBytes = -1;

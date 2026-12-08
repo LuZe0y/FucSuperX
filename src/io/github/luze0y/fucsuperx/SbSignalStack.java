@@ -9,6 +9,7 @@ import android.graphics.BlendModeColorFilter;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -30,13 +31,19 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.TextView;
 
+import java.io.File;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.WeakHashMap;
 
@@ -66,35 +73,74 @@ import io.github.libxposed.api.XposedModule;
  */
 final class SbSignalStack {
     static final String PROP_ON = "persist.land.sb_signal_stack";
+    static final String PROP_HIDE_TYPE = "persist.land.sb_signal_stack_hide_type";
+    static final String PROP_TYPE_SCALE = "persist.land.sb_signal_stack_type_scale";
+    static final String PROP_TYPE_FONT = "persist.land.sb_signal_stack_type_font";
 
     private static final String TAG = "FucSuperX";
     private static final String SYSUI = "com.android.systemui";
+    private static final String SYSUI_PLUGIN = "com.vivo.systemuiplugin";
     private static final String SIC = "com.android.systemui.statusbar.phone.StatusIconContainer";
+    private static final String ICON_DISPLAYABLE = "com.android.systemui.statusbar.StatusIconDisplayable";
+    private static final String ICON_VIEW = "com.android.systemui.statusbar.StatusBarIconView";
     private static final String MODERN_VIEW = "com.android.systemui.statusbar.pipeline.shared.ui.view.ModernStatusBarView";
     private static final String MOBILE_VIEW = "com.android.systemui.statusbar.pipeline.mobile.ui.view.ModernStatusBarMobileView";
     private static final String VIVO_SIGNAL = "com.vivo.systemui.statusbar.network.VivoMobileSignal";
     private static final String ANIM_IV = "com.android.systemui.statusbar.AnimatedImageView";
     private static final String SLOT_MOBILE = "mobile";
     private static final String SLOT_WIFI = "wifi";
+    private static final String FONT_SYS = "sys";
+    private static final String FONT_LOCK = "lock";
+    private static final int TYPE_SCALE_MIN = 80;
+    private static final int TYPE_SCALE_MAX = 120;
+    private static final int TYPE_SCALE_DEFAULT = 100;
+    private static final int STATE_ICON = 0;
+    private static final int ISLAND_ANIM_DISAPPEAR = 2; // ViewState.ICON_DISAPPEAR_FOR_ISLAND_APPEAR
 
     /** 未知/非制式资源 ID 的负缓存哨兵值（避免重复查资源表）。 */
     private static final String LABEL_UNKNOWN = "";
     /** 信号框右侧到制式图标的布局间距（dp）：叠加信号框内 0.5dp 右余白，视觉间距约 2.5~2.7dp。 */
     private static final float TYPE_GAP_DP = 2.0f;
+    /** 原子岛挤压自动隐藏网络制式后，空间恢复的宽度回滞（dp），避免边缘反复闪烁。 */
+    private static final float SQUEEZE_RECOVER_HYST_DP = 4.0f;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Thread MAIN_THREAD = Looper.getMainLooper().getThread();
 
     private final XposedModule module;
     private volatile boolean enabled;
+    private volatile boolean hideType;
+    private volatile int typeScale = TYPE_SCALE_DEFAULT;
+    private volatile String typeFont = FONT_SYS;
+
+    // 字体缓存（仅主线程使用；fileFontCache 允许存入 null 作为负缓存避免重复 IO）
+    private final Map<String, Typeface> fileFontCache = new HashMap<>();
+    private int idLockHour;
+    private int idLockDate;
+    private boolean lockIdsResolved;
+    private Typeface cachedLockTypeface;
+    private String cachedLockFontVar;
+    private final ResolvedFont resolvedFontScratch = new ResolvedFont();
 
     // 反射缓存
     private Class<?> clsSic;
+    private Class<?> clsStatusIconDisplayable;
+    private Class<?> clsStatusBarIconView;
     private Class<?> clsModernView;
     private Class<?> clsMobileView;
     private Field fIsTopStatusBar;
     private Field fIsKeyguardStatusBar;
     private Field fIgnoredSlots;
+    private Field fIconSpacing;
+    private Field fAtomIslandWidth;
+    private Field fAvoidTranslationX;
+    private Field fIslandSafetyMargin;
+    private Field fBatteryWidth;
+    private Field fTriggerId;
+    private Field fStatusIslandPolicy;
+    private Field fCenterCutoutWidth;
+    private Field fStateVisibleState;
+    private Field fStateIslandAnim;
     private Field fSubId;
     private Field fDisplayLevel;
     private Field fTargetLevel;
@@ -104,6 +150,12 @@ final class SbSignalStack {
     private Method mGetSlot;
     private Method mIsIconVisible;
     private Method mIsIconBlocked;
+    private Method mDispGetSlot;
+    private Method mDispIsIconVisible;
+    private Method mDispIsIconBlocked;
+    private Method mShouldShowByPolicy;
+    private Method mGetStaticIconWidth;
+    private Method mGetViewState;
     private Method mGetSubId;
     private Method mSetLevel;
 
@@ -116,6 +168,7 @@ final class SbSignalStack {
     private int idInoutContainer;
     private int idMobileIn;
     private int idMobileOut;
+    private int idStatusBarViewStateTag;
     private boolean idsResolved;
 
     // 跟踪状态（均由主线程维护；hiddenSecondary 同步化以防任意跨线程只读访问）
@@ -148,6 +201,7 @@ final class SbSignalStack {
     private boolean inInternalSetLevel;
     private boolean inInternalAuxUpdate;
     private boolean inInternalVisUpdate;
+    private boolean inSqueezeRetry;
 
     SbSignalStack(XposedModule module) {
         this.module = module;
@@ -156,13 +210,14 @@ final class SbSignalStack {
     void install(ClassLoader cl) throws Throwable {
         load();
         Conf.subscribe(k -> {
-            if ("sb_signal_stack".equals(k)
+            if (k != null && (k.startsWith("sb_signal_stack")
                     || "sb_capsule".equals(k)
                     || "sb_capsule_keyguard".equals(k)
-                    || "sb_capsule_tint".equals(k)) {
+                    || "sb_capsule_tint".equals(k))) {
                 MAIN.post(() -> {
                     load();
-                    Log.i(TAG, "sb signal stack: conf key=" + k + " enabled=" + enabled);
+                    Log.i(TAG, "sb signal stack: conf key=" + k + " enabled=" + enabled
+                            + " hideType=" + hideType + " scale=" + typeScale + " font=" + typeFont);
                     refreshAll();
                 });
             }
@@ -178,6 +233,41 @@ final class SbSignalStack {
         fIgnoredSlots = findField(clsSic, "mIgnoredSlots");
         if (fIgnoredSlots == null || (fIsTopStatusBar == null && fIsKeyguardStatusBar == null)) {
             throw new NoSuchFieldException("StatusIconContainer target fields missing");
+        }
+        fIconSpacing = findField(clsSic, "mIconSpacing");
+        fAtomIslandWidth = findField(clsSic, "mAtomIslandWidth");
+        fAvoidTranslationX = findField(clsSic, "mAvoidTranslationX");
+        fIslandSafetyMargin = findField(clsSic, "mIslandSafetyMargin");
+        fBatteryWidth = findField(clsSic, "mBatteryWidth");
+        fTriggerId = findField(clsSic, "mTriggerId");
+        fStatusIslandPolicy = findField(clsSic, "mStatusIslandPolicy");
+        if (fStatusIslandPolicy != null) {
+            fCenterCutoutWidth = findField(fStatusIslandPolicy.getType(), "mCenterCutoutWidth");
+        }
+        mShouldShowByPolicy = findMethod(clsSic, "shouldShowByPolicy", String.class);
+        mGetViewState = findMethod(clsSic, "getViewStateFromChild", View.class);
+        try {
+            Class<?> clsIconState = cl.loadClass(SIC + "$StatusIconState");
+            fStateVisibleState = findField(clsIconState, "visibleState");
+            fStateIslandAnim = findField(clsIconState, "islandAnimationStatus");
+        } catch (Throwable t) {
+            Log.w(TAG, "sb signal stack: StatusIconState fields unavailable", t);
+        }
+        try {
+            clsStatusIconDisplayable = cl.loadClass(ICON_DISPLAYABLE);
+            mDispGetSlot = clsStatusIconDisplayable.getMethod("getSlot");
+            mDispIsIconVisible = clsStatusIconDisplayable.getMethod("isIconVisible");
+            try {
+                mDispIsIconBlocked = clsStatusIconDisplayable.getMethod("isIconBlocked");
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "sb signal stack: StatusIconDisplayable helpers unavailable", t);
+        }
+        try {
+            clsStatusBarIconView = cl.loadClass(ICON_VIEW);
+            mGetStaticIconWidth = findMethod(clsStatusBarIconView, "getStaticIconWidth");
+        } catch (Throwable ignored) {
         }
 
         mGetSlot = findMethod(clsModernView, "getSlot");
@@ -213,7 +303,8 @@ final class SbSignalStack {
             boolean target = container != null && isTargetContainer(container);
             if (target) {
                 try {
-                    syncContainer(container);
+                    int wSpec = chain.getArg(0) instanceof Integer ? (Integer) chain.getArg(0) : 0;
+                    syncContainer(container, resolveMeasureContainerWidth(wSpec));
                 } catch (Throwable t) {
                     Log.w(TAG, "sb signal stack: onMeasure pre-sync failed", t);
                 }
@@ -239,17 +330,74 @@ final class SbSignalStack {
         if (mCalcTrans != null) {
             module.hook(mCalcTrans).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 Object self = chain.getThisObject();
-                if (self instanceof ViewGroup) {
-                    ViewGroup container = (ViewGroup) self;
-                    if (isTargetContainer(container)) {
-                        try {
-                            syncContainer(container);
-                        } catch (Throwable t) {
-                            Log.w(TAG, "sb signal stack: calculateIconTranslations sync failed", t);
+                if (!(self instanceof ViewGroup)) {
+                    return chain.proceed();
+                }
+                ViewGroup container = (ViewGroup) self;
+                boolean target = isTargetContainer(container);
+                boolean topBar = target && isTopBar(container);
+                ContainerState st = null;
+                int prevIslandAnim = 0;
+                boolean canFallbackSqueeze = false;
+
+                if (target && !inSqueezeRetry) {
+                    try {
+                        boolean layoutChanged = syncContainer(container, container.getWidth());
+                        st = containers.get(container);
+                        if (layoutChanged && st != null && st.active && st.primaryView != null) {
+                            remeasureAndRelayoutPrimary(container, st.primaryView);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "sb signal stack: calculateIconTranslations sync failed", t);
+                    }
+                    if (st == null) st = containers.get(container);
+                    if (topBar && st != null && st.active && !st.squeezeHideType
+                            && st.primaryView != null && st.primaryType != null
+                            && st.primaryType.getVisibility() == View.VISIBLE) {
+                        Object iconState = getViewState(container, st.primaryView);
+                        if (iconState != null) {
+                            prevIslandAnim = readFieldInt(iconState, fStateIslandAnim, 0);
+                            canFallbackSqueeze = true;
                         }
                     }
                 }
-                return chain.proceed();
+
+                Object result = chain.proceed();
+
+                if (canFallbackSqueeze && !inSqueezeRetry) {
+                    try {
+                        Object iconState = getViewState(container, st.primaryView);
+                        if (iconState != null && isPrimaryHiddenBySystem(iconState)) {
+                            int visState = readFieldInt(iconState, fStateVisibleState, STATE_ICON);
+                            int islandAnim = readFieldInt(iconState, fStateIslandAnim, 0);
+                            st.squeezeHideType = true;
+                            st.lastAllowType = false;
+                            if (!Float.isNaN(st.lastAvailW)) {
+                                st.squeezeFallbackMinAvailW = Math.max(st.squeezeFallbackMinAvailW, st.lastAvailW);
+                            }
+                            hidePrimaryTypeForSqueeze(container, st);
+                            remeasureAndRelayoutPrimary(container, st.primaryView);
+                            if (fStateIslandAnim != null) {
+                                try {
+                                    fStateIslandAnim.setInt(iconState, prevIslandAnim);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            Log.i(TAG, "sb signal stack: squeezeHideType=true (post-calc fallback vis="
+                                    + visState + " islandAnim=" + islandAnim + ")");
+                            inSqueezeRetry = true;
+                            try {
+                                result = chain.proceed();
+                            } finally {
+                                inSqueezeRetry = false;
+                            }
+                            scheduleRelayout(container);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "sb signal stack: calculateIconTranslations post-check failed", t);
+                    }
+                }
+                return result;
             });
         }
 
@@ -393,6 +541,157 @@ final class SbSignalStack {
 
     private void load() {
         enabled = "1".equals(Conf.get(PROP_ON, "0").trim());
+        hideType = "1".equals(Conf.get(PROP_HIDE_TYPE, "0").trim());
+        typeScale = parseTypeScale(Conf.get(PROP_TYPE_SCALE, String.valueOf(TYPE_SCALE_DEFAULT)));
+        String font = Conf.get(PROP_TYPE_FONT, FONT_SYS).trim();
+        typeFont = font.isEmpty() ? FONT_SYS : font;
+    }
+
+    private static int parseTypeScale(String raw) {
+        if (raw == null) return TYPE_SCALE_DEFAULT;
+        String s = raw.trim();
+        if (s.isEmpty()) return TYPE_SCALE_DEFAULT;
+        try {
+            float v = Float.parseFloat(s);
+            if (!Float.isFinite(v)) return TYPE_SCALE_DEFAULT;
+            int rounded = Math.round(v);
+            return Math.max(TYPE_SCALE_MIN, Math.min(TYPE_SCALE_MAX, rounded));
+        } catch (Throwable ignored) {
+            return TYPE_SCALE_DEFAULT;
+        }
+    }
+
+    /**
+     * 解析当前网络制式字体到 out（复用对象，零分配）：
+     * - "sys"：系统默认无衬线中等字重（540）；
+     * - "lock"：参考 NcHeader 从锁屏时钟 TextView（hour / date）读取 Typeface 与可变轴，安全回退默认；
+     * - 其他单文件名：从 /system/fonts/<filename> 加载并写入 HashMap 缓存（含负缓存防重复 IO），严格防路径穿越。
+     */
+    private void resolveTypeFont(ViewGroup container, ResolvedFont out) {
+        String key = typeFont;
+        if (key == null || key.isEmpty() || FONT_SYS.equals(key)) {
+            out.typeface = NetworkTypeDrawable.DEFAULT_TYPEFACE;
+            out.variationSettings = null;
+            return;
+        }
+        if (FONT_LOCK.equals(key)) {
+            TextView lockTv = findLockClockView(container);
+            if (lockTv != null) {
+                Typeface tf = lockTv.getTypeface();
+                if (tf != null) {
+                    cachedLockTypeface = tf;
+                    cachedLockFontVar = lockTv.getFontVariationSettings();
+                }
+            }
+            if (cachedLockTypeface != null) {
+                out.typeface = cachedLockTypeface;
+                out.variationSettings = cachedLockFontVar;
+            } else {
+                out.typeface = NetworkTypeDrawable.DEFAULT_TYPEFACE;
+                out.variationSettings = null;
+            }
+            return;
+        }
+        Typeface fileTf = loadSystemFontFile(key);
+        out.typeface = fileTf != null ? fileTf : NetworkTypeDrawable.DEFAULT_TYPEFACE;
+        out.variationSettings = null;
+    }
+
+    private TextView findLockClockView(ViewGroup container) {
+        resolveLockIdsIfNeeded(container);
+        if (idLockHour == 0 && idLockDate == 0) return null;
+        TextView tv = findLockClockInRoot(container);
+        if (tv != null) return tv;
+        for (ViewGroup other : containers.keySet()) {
+            if (other == null || other == container) continue;
+            if (!isKeyguardBar(other)) continue;
+            tv = findLockClockInRoot(other);
+            if (tv != null) return tv;
+        }
+        return null;
+    }
+
+    private TextView findLockClockInRoot(View anchor) {
+        if (anchor == null) return null;
+        View root = anchor.getRootView();
+        if (root == null) return null;
+        if (idLockHour != 0) {
+            View v = root.findViewById(idLockHour);
+            if (v instanceof TextView) return (TextView) v;
+        }
+        if (idLockDate != 0) {
+            View v = root.findViewById(idLockDate);
+            if (v instanceof TextView) return (TextView) v;
+        }
+        return null;
+    }
+
+    private void resolveLockIdsIfNeeded(View anchor) {
+        if (lockIdsResolved || anchor == null) return;
+        lockIdsResolved = true;
+        try {
+            Resources res = anchor.getResources();
+            idLockHour = res.getIdentifier("hour", "id", SYSUI_PLUGIN);
+            idLockDate = res.getIdentifier("date", "id", SYSUI_PLUGIN);
+            if (idLockHour == 0 && idLockDate == 0) {
+                Context ctx = anchor.getContext();
+                if (ctx != null) {
+                    try {
+                        Context pluginCtx = ctx.createPackageContext(SYSUI_PLUGIN, Context.CONTEXT_IGNORE_SECURITY);
+                        Resources pluginRes = pluginCtx.getResources();
+                        idLockHour = pluginRes.getIdentifier("hour", "id", SYSUI_PLUGIN);
+                        idLockDate = pluginRes.getIdentifier("date", "id", SYSUI_PLUGIN);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (idLockHour == 0) {
+                idLockHour = res.getIdentifier("hour", "id", SYSUI);
+            }
+            if (idLockDate == 0) {
+                idLockDate = res.getIdentifier("date", "id", SYSUI);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private Typeface loadSystemFontFile(String name) {
+        if (name == null || name.isEmpty()
+                || name.indexOf('/') >= 0
+                || name.indexOf('\\') >= 0
+                || name.contains("..")
+                || !name.matches("[A-Za-z0-9_.-]+")) {
+            return null;
+        }
+        if (fileFontCache.containsKey(name)) {
+            return fileFontCache.get(name);
+        }
+        Typeface tf = null;
+        try {
+            File f = resolveSystemFontPath(name);
+            if (f != null && f.isFile()) {
+                tf = new Typeface.Builder(f).build();
+                if (tf == null) {
+                    tf = Typeface.createFromFile(f);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "sb signal stack: font load failed: " + name, t);
+        }
+        fileFontCache.put(name, tf);
+        return tf;
+    }
+
+    private static File resolveSystemFontPath(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".ttf") || lower.endsWith(".otf") || lower.endsWith(".ttc")) {
+            return new File("/system/fonts/" + name);
+        }
+        File ttf = new File("/system/fonts/" + name + ".ttf");
+        if (ttf.isFile()) return ttf;
+        File otf = new File("/system/fonts/" + name + ".otf");
+        if (otf.isFile()) return otf;
+        return new File("/system/fonts/" + name);
     }
 
     private void ensureNetMonitor(Context ctx) {
@@ -590,11 +889,27 @@ final class SbSignalStack {
         }
     }
 
+    private void scheduleRelayout(ViewGroup container) {
+        ContainerState st = containers.get(container);
+        if (st == null || st.relayoutPending) return;
+        st.relayoutPending = true;
+        MAIN.post(() -> {
+            st.relayoutPending = false;
+            if (container.isAttachedToWindow()) {
+                container.requestLayout();
+            }
+        });
+    }
+
     /**
      * 同步指定 StatusIconContainer 的双卡堆叠状态。
      * 返回 true 表示修改了可见性集合或子视图 LayoutParams，需要重新布局。
      */
     private boolean syncContainer(ViewGroup container) {
+        return syncContainer(container, container.getWidth());
+    }
+
+    private boolean syncContainer(ViewGroup container, int containerW) {
         ContainerState st = containers.get(container);
         if (st == null) {
             st = new ContainerState();
@@ -666,7 +981,7 @@ final class SbSignalStack {
         int l2 = readSignalLevel(st.secondarySignal);
         applyStackedDrawable(st, l1, l2);
 
-        layoutChanged |= syncAuxViews(container, st);
+        layoutChanged |= syncAuxViews(container, st, containerW);
         return layoutChanged;
     }
 
@@ -788,10 +1103,10 @@ final class SbSignalStack {
     }
 
     /**
-     * 同步宿主上下数据箭头隐藏、#mobile_type（仅实际走移动数据时显示，iOS 风格自绘并顶/底双边严格齐平信号图标）、
-     * #vivo_mobile_hd 右移防重叠与双卡 #mobile_roaming 漫游标识。
+     * 同步宿主上下数据箭头隐藏、漫游标识、#mobile_type（仅实际走移动数据时显示，顶栏受原子岛挤压时优先临时隐藏以保留堆叠信号格）、
+     * #vivo_mobile_hd 右移防重叠。
      */
-    private boolean syncAuxViews(ViewGroup container, ContainerState st) {
+    private boolean syncAuxViews(ViewGroup container, ContainerState st, int containerW) {
         boolean changed = false;
         Resources res = container.getResources();
         float dp = res.getDisplayMetrics().density;
@@ -807,6 +1122,61 @@ final class SbSignalStack {
         // 信号格始终保持在 FrameLayout 最左侧（marginStart = 0），并与 #mobile_type 共用同一垂直对齐基准
         changed |= applyFrameGravityAndMarginStart(st.signalRow, Gravity.START | Gravity.CENTER_VERTICAL, 0);
 
+        // 1. 同步漫游 R（卡 1 或卡 2 任一漫游则宿主显示，位于最左侧独立 FrameLayout 天然不重叠；
+        //    先于制式挤压测算执行，确保 measureRoamingWidth 反映本帧真实漫游宽度）
+        ImageView pRoam = st.primaryRoaming;
+        ImageView sRoam = st.secondaryRoaming;
+        if (pRoam != null) {
+            if (st.roamingMirrored && pRoam.getDrawable() != st.mirroredRoamingClone) {
+                st.roamingMirrored = false;
+                st.mirroredRoamingSource = null;
+                st.mirroredRoamingClone = null;
+                st.origPrimaryRoamingDrawable = null;
+            }
+            boolean primaryRoamOwn = st.roamingMirrored
+                    ? (st.origPrimaryRoamingVis == View.VISIBLE)
+                    : (pRoam.getVisibility() == View.VISIBLE);
+            boolean secondaryRoamOwn = sRoam != null && sRoam.getVisibility() == View.VISIBLE;
+
+            if (!primaryRoamOwn && secondaryRoamOwn) {
+                Drawable sRoamDrawable = sRoam.getDrawable();
+                if (!st.roamingMirrored) {
+                    st.origPrimaryRoamingVis = pRoam.getVisibility();
+                    st.origPrimaryRoamingDrawable = pRoam.getDrawable();
+                    st.origPrimaryRoamingSpaceVis = st.primaryRoamingSpace != null
+                            ? st.primaryRoamingSpace.getVisibility() : View.GONE;
+                    st.roamingMirrored = true;
+                }
+                if (sRoamDrawable != null && (st.mirroredRoamingSource != sRoamDrawable || st.mirroredRoamingClone == null)) {
+                    st.mirroredRoamingSource = sRoamDrawable;
+                    st.mirroredRoamingClone = cloneDrawable(sRoamDrawable, res);
+                }
+                inInternalAuxUpdate = true;
+                try {
+                    if (st.mirroredRoamingClone != null && pRoam.getDrawable() != st.mirroredRoamingClone) {
+                        pRoam.setImageDrawable(st.mirroredRoamingClone);
+                        changed = true;
+                    }
+                    if (pRoam.getVisibility() != View.VISIBLE) {
+                        pRoam.setVisibility(View.VISIBLE);
+                        changed = true;
+                    }
+                    if (st.primaryRoamingSpace != null) {
+                        int wantSpaceVis = st.secondaryRoamingSpace != null
+                                ? st.secondaryRoamingSpace.getVisibility() : View.VISIBLE;
+                        if (st.primaryRoamingSpace.getVisibility() != wantSpaceVis) {
+                            st.primaryRoamingSpace.setVisibility(wantSpaceVis);
+                            changed = true;
+                        }
+                    }
+                } finally {
+                    inInternalAuxUpdate = false;
+                }
+            } else if (st.roamingMirrored) {
+                changed |= restoreMirroredRoaming(st);
+            }
+        }
+
         int stackedW = st.stackedDrawable != null
                 ? st.stackedDrawable.getIntrinsicWidth()
                 : Math.round(StackedSignalDrawable.WIDTH_DP * dp);
@@ -818,7 +1188,7 @@ final class SbSignalStack {
         boolean typeShowing = false;
         int typeRightEdge = signalRowW;
 
-        // 1. 同步 #mobile_type：严格按数据网络三态显隐；移动数据活跃时用 iOS 风格 NetworkTypeDrawable 自绘并顶/底齐平
+        // 2. 同步 #mobile_type：严格按数据网络三态显隐；顶栏受原子岛挤压放不下完整宽度时优先临时隐藏制式以保留堆叠信号格
         ImageView pType = st.primaryType;
         ImageView sType = st.secondaryType;
         if (pType != null) {
@@ -844,11 +1214,14 @@ final class SbSignalStack {
             int sub1 = getSubId(st.primaryView);
             int sub2 = getSubId(st.secondaryView);
             int dds = safeDefaultDataSubId();
-            boolean allowType = isCellularDataActive(container, dds);
-            st.lastAllowType = allowType;
+            boolean userAllowType = !hideType && isCellularDataActive(container, dds);
 
-            if (!allowType) {
-                // 连接 Wi-Fi 或关闭移动数据：一律隐藏 #mobile_type，宽度紧凑收回 14.8dp
+            if (!userAllowType) {
+                // 手动隐藏开关开启、连接 Wi-Fi 或关闭移动数据：一律隐藏 #mobile_type 并清零临时挤压态
+                st.squeezeHideType = false;
+                st.squeezeFallbackMinAvailW = 0f;
+                st.lastAvailW = Float.NaN;
+                st.lastAllowType = false;
                 if (pType.getVisibility() != View.GONE) {
                     inInternalAuxUpdate = true;
                     try {
@@ -872,6 +1245,10 @@ final class SbSignalStack {
                         && (sResId != 0 || sDrawable != null);
 
                 if (!primaryHasOwn && !secondaryHasOwn) {
+                    st.squeezeHideType = false;
+                    st.squeezeFallbackMinAvailW = 0f;
+                    st.lastAvailW = Float.NaN;
+                    st.lastAllowType = false;
                     if (pType.getVisibility() != View.GONE) {
                         inInternalAuxUpdate = true;
                         try {
@@ -891,17 +1268,61 @@ final class SbSignalStack {
                     String label = resolveNetworkLabel(res, activeResId);
                     int typeMarginStart = signalRowW + Math.round(TYPE_GAP_DP * dp);
 
+                    NetworkTypeDrawable ntd = null;
+                    int typeTargetW;
+                    int typeTargetH;
+                    boolean visualChanged = false;
                     if (label != null) {
-                        // iOS 风格自绘 NetworkTypeDrawable：与 StackedSignalDrawable 共用 12.0dp 框，墨迹严格对齐 0.8~11.8dp
-                        NetworkTypeDrawable ntd = st.networkTypeDrawable;
+                        ntd = st.networkTypeDrawable;
                         if (ntd == null) {
                             ntd = new NetworkTypeDrawable(dp);
                             st.networkTypeDrawable = ntd;
                         } else {
                             ntd.updateDensity(dp);
                         }
-                        boolean labelChanged = ntd.setLabel(label);
+                        resolveTypeFont(container, resolvedFontScratch);
+                        visualChanged = ntd.setLabel(label);
+                        visualChanged |= ntd.setStyle(typeScale,
+                                resolvedFontScratch.typeface,
+                                resolvedFontScratch.variationSettings);
+                        typeTargetW = ntd.getIntrinsicWidth();
+                        typeTargetH = stackedH;
+                    } else {
+                        Drawable refDrawable = useSecondary
+                                ? sDrawable
+                                : (pOwnDrawable != null ? pOwnDrawable : curPrimaryDrawable);
+                        typeTargetH = Math.max(1, Math.round(StackedSignalDrawable.INK_HEIGHT_DP * dp));
+                        int iw = refDrawable != null ? refDrawable.getIntrinsicWidth() : 0;
+                        int ih = refDrawable != null ? refDrawable.getIntrinsicHeight() : 0;
+                        typeTargetW = (iw > 0 && ih > 0)
+                                ? Math.max(1, Math.round((float) typeTargetH * iw / ih))
+                                : Math.round(14.0f * dp);
+                    }
 
+                    // 顶栏（mIsTopStatusBar）自动原子岛挤压检测；锁屏状态栏绝不触发临时隐藏
+                    if (isTopBar(container)) {
+                        updateSqueezeState(container, st, containerW, signalRowW, typeMarginStart, typeTargetW, dp);
+                    } else {
+                        st.squeezeHideType = false;
+                        st.squeezeFallbackMinAvailW = 0f;
+                        st.lastAvailW = Float.NaN;
+                    }
+
+                    boolean effectiveAllowType = !st.squeezeHideType;
+                    st.lastAllowType = effectiveAllowType;
+
+                    if (!effectiveAllowType) {
+                        if (pType.getVisibility() != View.GONE) {
+                            inInternalAuxUpdate = true;
+                            try {
+                                pType.setVisibility(View.GONE);
+                                changed = true;
+                            } finally {
+                                inInternalAuxUpdate = false;
+                            }
+                        }
+                    } else if (label != null) {
+                        // 字体版 NetworkTypeDrawable：9.0dp 基准墨迹净高（80%~120% 居中平行于信号格中点 6.3dp）
                         inInternalAuxUpdate = true;
                         try {
                             if (pType.getDrawable() != ntd) {
@@ -915,7 +1336,7 @@ final class SbSignalStack {
                                     ntd.setColorFilter(cf);
                                 }
                                 changed = true;
-                            } else if (labelChanged) {
+                            } else if (visualChanged) {
                                 pType.invalidate();
                             }
                             if (pType.getVisibility() != View.VISIBLE) {
@@ -927,16 +1348,14 @@ final class SbSignalStack {
                         }
                         st.typeDrawableReplaced = true;
 
-                        int targetW = ntd.getIntrinsicWidth();
-                        int targetH = stackedH;
                         if (pType.getScaleType() != ImageView.ScaleType.FIT_XY) {
                             pType.setScaleType(ImageView.ScaleType.FIT_XY);
                             changed = true;
                         }
-                        changed |= applyTypeLayout(pType, targetW, targetH,
+                        changed |= applyTypeLayout(pType, typeTargetW, typeTargetH,
                                 Gravity.START | Gravity.CENTER_VERTICAL, typeMarginStart);
                         typeShowing = true;
-                        typeRightEdge = typeMarginStart + targetW;
+                        typeRightEdge = typeMarginStart + typeTargetW;
                     } else {
                         // 无法识别的资源（如卫星图标等）安全回退原 Drawable
                         if (useSecondary) {
@@ -1006,64 +1425,10 @@ final class SbSignalStack {
             }
         }
 
-        // 2. 若 #vivo_mobile_hd 可见，移至整体最右侧防重叠
+        // 3. 若 #vivo_mobile_hd 可见，移至整体最右侧防重叠
         if (st.primaryHd != null && st.primaryHd.getVisibility() == View.VISIBLE) {
             int hdStart = typeRightEdge + Math.round((typeShowing ? 1.5f : 1.0f) * dp);
             changed |= applyFrameGravityAndMarginStart(st.primaryHd, Gravity.START | Gravity.CENTER_VERTICAL, hdStart);
-        }
-
-        // 3. 同步漫游 R（卡 1 或卡 2 任一漫游则宿主显示，位于最左侧独立 FrameLayout 天然不重叠）
-        ImageView pRoam = st.primaryRoaming;
-        ImageView sRoam = st.secondaryRoaming;
-        if (pRoam != null) {
-            if (st.roamingMirrored && pRoam.getDrawable() != st.mirroredRoamingClone) {
-                st.roamingMirrored = false;
-                st.mirroredRoamingSource = null;
-                st.mirroredRoamingClone = null;
-                st.origPrimaryRoamingDrawable = null;
-            }
-            boolean primaryRoamOwn = st.roamingMirrored
-                    ? (st.origPrimaryRoamingVis == View.VISIBLE)
-                    : (pRoam.getVisibility() == View.VISIBLE);
-            boolean secondaryRoamOwn = sRoam != null && sRoam.getVisibility() == View.VISIBLE;
-
-            if (!primaryRoamOwn && secondaryRoamOwn) {
-                Drawable sRoamDrawable = sRoam.getDrawable();
-                if (!st.roamingMirrored) {
-                    st.origPrimaryRoamingVis = pRoam.getVisibility();
-                    st.origPrimaryRoamingDrawable = pRoam.getDrawable();
-                    st.origPrimaryRoamingSpaceVis = st.primaryRoamingSpace != null
-                            ? st.primaryRoamingSpace.getVisibility() : View.GONE;
-                    st.roamingMirrored = true;
-                }
-                if (sRoamDrawable != null && (st.mirroredRoamingSource != sRoamDrawable || st.mirroredRoamingClone == null)) {
-                    st.mirroredRoamingSource = sRoamDrawable;
-                    st.mirroredRoamingClone = cloneDrawable(sRoamDrawable, res);
-                }
-                inInternalAuxUpdate = true;
-                try {
-                    if (st.mirroredRoamingClone != null && pRoam.getDrawable() != st.mirroredRoamingClone) {
-                        pRoam.setImageDrawable(st.mirroredRoamingClone);
-                        changed = true;
-                    }
-                    if (pRoam.getVisibility() != View.VISIBLE) {
-                        pRoam.setVisibility(View.VISIBLE);
-                        changed = true;
-                    }
-                    if (st.primaryRoamingSpace != null) {
-                        int wantSpaceVis = st.secondaryRoamingSpace != null
-                                ? st.secondaryRoamingSpace.getVisibility() : View.VISIBLE;
-                        if (st.primaryRoamingSpace.getVisibility() != wantSpaceVis) {
-                            st.primaryRoamingSpace.setVisibility(wantSpaceVis);
-                            changed = true;
-                        }
-                    }
-                } finally {
-                    inInternalAuxUpdate = false;
-                }
-            } else if (st.roamingMirrored) {
-                changed |= restoreMirroredRoaming(st);
-            }
         }
 
         return changed;
@@ -1071,6 +1436,9 @@ final class SbSignalStack {
 
     private boolean restoreContainer(ViewGroup container, ContainerState st, String reason) {
         if (!st.active) {
+            st.squeezeHideType = false;
+            st.squeezeFallbackMinAvailW = 0f;
+            st.lastAvailW = Float.NaN;
             if (st.secondaryView != null && hiddenSecondary.remove(st.secondaryView)) {
                 st.secondaryView = null;
                 return true;
@@ -1131,6 +1499,9 @@ final class SbSignalStack {
         st.active = false;
         st.layoutSaved = false;
         st.lastAllowType = false;
+        st.squeezeHideType = false;
+        st.squeezeFallbackMinAvailW = 0f;
+        st.lastAvailW = Float.NaN;
         st.typeDrawableReplaced = false;
         st.origPrimaryTypeResId = 0;
         st.origPrimaryTypeDrawable = null;
@@ -1429,7 +1800,312 @@ final class SbSignalStack {
         idInoutContainer = res.getIdentifier("inout_container", "id", SYSUI);
         idMobileIn = res.getIdentifier("mobile_in", "id", SYSUI);
         idMobileOut = res.getIdentifier("mobile_out", "id", SYSUI);
+        idStatusBarViewStateTag = res.getIdentifier("status_bar_view_state_tag", "id", SYSUI);
         idsResolved = idMobileSignal != 0;
+    }
+
+    // ---------------- 顶栏原子岛挤压：优先临时隐藏网络制式保留堆叠信号格 ----------------
+
+    /**
+     * 仅采信 MeasureSpec.EXACTLY（>0）的最终分配宽度；LinearLayout/RelativeLayout 多遍测量中的
+     * AT_MOST 临时上限未扣除电池宽度（如多出 ~187px），必须返回 0 跳过挤压翻转，避免同帧高频振荡。
+     */
+    private static int resolveMeasureContainerWidth(int widthSpec) {
+        if (View.MeasureSpec.getMode(widthSpec) == View.MeasureSpec.EXACTLY) {
+            int size = View.MeasureSpec.getSize(widthSpec);
+            if (size > 0) return size;
+        }
+        return 0;
+    }
+
+    /**
+     * 按 StatusIconContainer.calculateIconTranslations 的精确 LTR 坐标系评估宿主可用宽度：
+     * - 原子岛展开（mAtomIslandWidth > 0.5f）时按系统同源阈值
+     *   ((mAtomIslandWidth - mCenterCutoutWidth) / 2 - (batteryTrigger ? mBatteryWidth : 0))
+     *   + mIslandSafetyMargin + mAvoidTranslationX 计算左安全边界；
+     * - 当完整宽度 [堆叠信号 + 制式] 放不下时立即置 squeezeHideType = true；
+     * - 当空间恢复到 >= fullW + 4dp 回滞（原子岛完全收起时无需额外 4dp）且高于兜底记录时恢复显示制式。
+     */
+    private void updateSqueezeState(ViewGroup container, ContainerState st, int containerW,
+            int signalRowW, int typeMarginStart, int typeTargetW, float dp) {
+        if (containerW <= 0 || st.primaryView == null) return;
+
+        int hdW = measureVisibleViewWidth(st.primaryHd);
+        int hdExtraFull = hdW > 0 ? Math.round(1.5f * dp) + hdW : 0;
+        int hdExtraCompact = hdW > 0 ? Math.round(1.0f * dp) + hdW : 0;
+        int signalFrameFullW = typeMarginStart + typeTargetW + hdExtraFull;
+        int signalFrameCompactW = signalRowW + hdExtraCompact;
+        int deltaTypeW = Math.max(0, signalFrameFullW - signalFrameCompactW);
+
+        int roamW = measureRoamingWidth(st);
+        int viewPad = st.primaryView.getPaddingStart() + st.primaryView.getPaddingEnd();
+        int estCompactViewW = viewPad + roamW + signalFrameCompactW;
+        int estFullViewW = viewPad + roamW + signalFrameFullW;
+
+        int fullViewW;
+        int compactViewW;
+        int curW = st.primaryView.getMeasuredWidth();
+        if (curW <= 0) curW = st.primaryView.getWidth();
+        if (curW > 0) {
+            if (st.primaryType != null && st.primaryType.getVisibility() == View.VISIBLE) {
+                ViewGroup.LayoutParams tlp = st.primaryType.getLayoutParams();
+                int curTypeW = (tlp != null && tlp.width > 0) ? tlp.width : typeTargetW;
+                fullViewW = Math.max(estFullViewW, curW - curTypeW + typeTargetW);
+                compactViewW = Math.max(estCompactViewW, fullViewW - deltaTypeW);
+            } else {
+                compactViewW = Math.max(estCompactViewW, curW);
+                fullViewW = Math.max(estFullViewW, compactViewW + deltaTypeW);
+            }
+        } else {
+            fullViewW = estFullViewW;
+            compactViewW = estCompactViewW;
+        }
+
+        // StatusIconContainer.calculateIconTranslations 计算项宽为 paddingStart + width + paddingEnd
+        int sicFullW = viewPad + fullViewW;
+        int sicCompactW = viewPad + compactViewW;
+
+        float rightEdge = containerW - container.getPaddingEnd();
+        int iconSpacing = readFieldInt(container, fIconSpacing, 0);
+        for (int i = container.getChildCount() - 1; i >= 0; i--) {
+            View child = container.getChildAt(i);
+            if (child == st.primaryView) {
+                break;
+            }
+            if (child == st.secondaryView) {
+                continue;
+            }
+            if (isSiblingCountedBySic(container, child)) {
+                rightEdge -= (readChildSicWidth(child) + iconSpacing);
+            }
+        }
+
+        float leftLimit = Math.max(0f, container.getPaddingStart());
+        float islandW = readFieldFloat(container, fAtomIslandWidth, 0f);
+        boolean islandActive = islandW > 0.5f;
+        float minAllowedX = leftLimit;
+        if (islandActive) {
+            int cutoutW = readCenterCutoutWidth(container);
+            float avoidTx = readFieldFloat(container, fAvoidTranslationX, 0f);
+            float safetyMargin = readFieldFloat(container, fIslandSafetyMargin, 0f);
+            String triggerId = readFieldString(container, fTriggerId);
+            boolean batteryTrigger = "battery_charging".equals(triggerId) || "battery_low".equals(triggerId);
+            float batteryW = batteryTrigger ? readFieldFloat(container, fBatteryWidth, 0f) : 0f;
+            float islandThreshold = (((islandW - cutoutW) / 2.0f) - batteryW) + safetyMargin + avoidTx;
+            if (islandThreshold > minAllowedX) {
+                minAllowedX = islandThreshold;
+            }
+        } else {
+            st.squeezeFallbackMinAvailW = 0f;
+        }
+
+        float availW = rightEdge - minAllowedX;
+        st.lastAvailW = availW;
+
+        boolean prevSqueeze = st.squeezeHideType;
+        if (!prevSqueeze) {
+            if (availW < sicFullW + 1.0f) {
+                st.squeezeHideType = true;
+            }
+        } else {
+            float hystPx = islandActive ? (SQUEEZE_RECOVER_HYST_DP * dp) : 1.0f;
+            float needW = Math.max(sicFullW, st.squeezeFallbackMinAvailW) + hystPx;
+            if (availW >= needW) {
+                st.squeezeHideType = false;
+                st.squeezeFallbackMinAvailW = 0f;
+            }
+        }
+
+        if (st.squeezeHideType != prevSqueeze) {
+            Log.i(TAG, "sb signal stack: squeezeHideType=" + st.squeezeHideType
+                    + " availW=" + Math.round(availW)
+                    + " cw=" + containerW
+                    + " fullW=" + sicFullW
+                    + " compactW=" + sicCompactW
+                    + " islandW=" + Math.round(islandW));
+        }
+    }
+
+    private void hidePrimaryTypeForSqueeze(ViewGroup container, ContainerState st) {
+        if (st.primaryType != null && st.primaryType.getVisibility() != View.GONE) {
+            inInternalAuxUpdate = true;
+            try {
+                st.primaryType.setVisibility(View.GONE);
+            } finally {
+                inInternalAuxUpdate = false;
+            }
+        }
+        if (st.primaryHd != null && st.primaryHd.getVisibility() == View.VISIBLE) {
+            float dp = container.getResources().getDisplayMetrics().density;
+            int signalRowW = st.stackedDrawable != null
+                    ? st.stackedDrawable.getIntrinsicWidth()
+                    : Math.round(StackedSignalDrawable.WIDTH_DP * dp);
+            applyFrameGravityAndMarginStart(st.primaryHd,
+                    Gravity.START | Gravity.CENTER_VERTICAL,
+                    signalRowW + Math.round(1.0f * dp));
+        }
+    }
+
+    private static void remeasureAndRelayoutPrimary(ViewGroup container, View primaryView) {
+        int h = container.getHeight();
+        if (h <= 0) h = container.getMeasuredHeight();
+        int wSpec = View.MeasureSpec.makeMeasureSpec(
+                Math.max(0, container.getWidth()), View.MeasureSpec.UNSPECIFIED);
+        int hSpec = h > 0
+                ? View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+                : View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        primaryView.measure(wSpec, hSpec);
+        int mw = primaryView.getMeasuredWidth();
+        int mh = primaryView.getMeasuredHeight();
+        int top = h > 0 ? (int) (h / 2.0f - mh / 2.0f) : primaryView.getTop();
+        primaryView.layout(0, top, mw, top + mh);
+    }
+
+    private Object getViewState(ViewGroup container, View child) {
+        if (child == null) return null;
+        if (idStatusBarViewStateTag != 0) {
+            Object tag = child.getTag(idStatusBarViewStateTag);
+            if (tag != null) return tag;
+        }
+        if (mGetViewState != null && container != null) {
+            try {
+                Object target = Modifier.isStatic(mGetViewState.getModifiers()) ? null : container;
+                return mGetViewState.invoke(target, child);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    private boolean isPrimaryHiddenBySystem(Object iconState) {
+        if (iconState == null) return false;
+        int visState = readFieldInt(iconState, fStateVisibleState, STATE_ICON);
+        if (visState != STATE_ICON) return true;
+        int islandAnim = readFieldInt(iconState, fStateIslandAnim, 0);
+        return islandAnim == ISLAND_ANIM_DISAPPEAR;
+    }
+
+    private boolean isSiblingCountedBySic(ViewGroup container, View child) {
+        if (child == null) return false;
+        if (clsStatusIconDisplayable != null && !clsStatusIconDisplayable.isInstance(child)) {
+            return false;
+        }
+        if (mDispIsIconVisible != null) {
+            try {
+                if (!Boolean.TRUE.equals(mDispIsIconVisible.invoke(child))) return false;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        } else if (child.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        if (mDispIsIconBlocked != null) {
+            try {
+                if (Boolean.TRUE.equals(mDispIsIconBlocked.invoke(child))) return false;
+            } catch (Throwable ignored) {
+            }
+        }
+        String slot = null;
+        if (mDispGetSlot != null) {
+            try {
+                Object s = mDispGetSlot.invoke(child);
+                if (s instanceof String) slot = (String) s;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (slot != null) {
+            if (isSlotIgnored(container, slot)) return false;
+            if (mShouldShowByPolicy != null) {
+                try {
+                    if (!Boolean.TRUE.equals(mShouldShowByPolicy.invoke(container, slot))) return false;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean isSlotIgnored(ViewGroup container, String slot) {
+        if (slot == null || fIgnoredSlots == null) return false;
+        try {
+            Object obj = fIgnoredSlots.get(container);
+            return obj instanceof Collection<?> && ((Collection<?>) obj).contains(slot);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private int readChildSicWidth(View child) {
+        int w = -1;
+        if (clsStatusBarIconView != null && clsStatusBarIconView.isInstance(child) && mGetStaticIconWidth != null) {
+            w = invokeInt(child, mGetStaticIconWidth, -1);
+        }
+        if (w < 0) {
+            w = child.getWidth() > 0 ? child.getWidth() : child.getMeasuredWidth();
+        }
+        return child.getPaddingStart() + Math.max(0, w) + child.getPaddingEnd();
+    }
+
+    private static int measureVisibleViewWidth(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return 0;
+        int w = v.getMeasuredWidth();
+        if (w <= 0) w = v.getWidth();
+        if (w <= 0 && v instanceof ImageView) {
+            Drawable d = ((ImageView) v).getDrawable();
+            if (d != null) w = Math.max(0, d.getIntrinsicWidth());
+        }
+        return Math.max(0, w);
+    }
+
+    private static int measureRoamingWidth(ContainerState st) {
+        int roamW = measureVisibleViewWidth(st.primaryRoaming);
+        int spaceW = measureVisibleViewWidth(st.primaryRoamingSpace);
+        return Math.max(roamW, spaceW);
+    }
+
+    private int readCenterCutoutWidth(ViewGroup container) {
+        if (fStatusIslandPolicy == null || fCenterCutoutWidth == null) return 0;
+        try {
+            Object policy = fStatusIslandPolicy.get(container);
+            if (policy != null) {
+                return fCenterCutoutWidth.getInt(policy);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private static float readFieldFloat(Object obj, Field f, float def) {
+        if (obj == null || f == null) return def;
+        try {
+            Object v = f.get(obj);
+            if (v instanceof Number) {
+                float val = ((Number) v).floatValue();
+                return Float.isFinite(val) ? val : def;
+            }
+        } catch (Throwable ignored) {
+        }
+        return def;
+    }
+
+    private static String readFieldString(Object obj, Field f) {
+        if (obj == null || f == null) return null;
+        try {
+            Object v = f.get(obj);
+            return v instanceof String ? (String) v : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int invokeInt(Object obj, Method m, int def) {
+        if (obj == null || m == null) return def;
+        try {
+            Object v = m.invoke(obj);
+            if (v instanceof Number) return ((Number) v).intValue();
+        } catch (Throwable ignored) {
+        }
+        return def;
     }
 
     private int readTypeResId(ImageView iv) {
@@ -1612,6 +2288,11 @@ final class SbSignalStack {
 
     // ---------------- 状态对象 ----------------
 
+    private static final class ResolvedFont {
+        Typeface typeface = NetworkTypeDrawable.DEFAULT_TYPEFACE;
+        String variationSettings;
+    }
+
     private static final class SignalRecord {
         int level;
         boolean isVirtual;
@@ -1641,8 +2322,12 @@ final class SbSignalStack {
     private static final class ContainerState {
         boolean active;
         boolean syncPending;
+        boolean relayoutPending;
         boolean layoutSaved;
         boolean lastAllowType;
+        boolean squeezeHideType;
+        float squeezeFallbackMinAvailW;
+        float lastAvailW = Float.NaN;
 
         View primaryView;
         View secondaryView;
@@ -1903,39 +2588,61 @@ final class SbSignalStack {
         }
     }
 
-    // ---------------- iOS 风格自绘网络制式 Drawable ----------------
+    // ---------------- 字体版网络制式 Drawable ----------------
 
     /**
-     * iOS 风格轻巧无衬线网络制式标（5G / 5GA / 4G / 4G+ / 3G / 2G / H+ / H / E / G 等）：
-     * - 采用无衬线轻中等字重 520（Typeface.create(SANS_SERIF, 520, false)），抗锯齿 + 亚像素渲染，
-     *   字符间距微收 -0.02em，避免原 vivo 4.8dp 角标放大后偏粗肥；
-     * - 与 StackedSignalDrawable 共用 12.0dp 高度框，用 Paint.getTextBounds 实测真实墨迹边界，
-     *   精确缩放字号使字符真实墨迹高度等于 11.0dp，并以 baselineY = 11.8dp - bounds.bottom 绘制，
-     *   确保顶部墨迹齐平信号第 4 格顶部（0.8dp）、底部墨迹齐平下排卡 2 底部（11.8dp）；
-     * - 测量结果按 (label, boxHeight) 缓存，draw() 零分配；完整转发 setTintList / setColorFilter 跟随深浅色。
+     * 字体版网络制式标（5G / 5GA / 5GE / 5G+ / 4G / 4G+ / 4.5G / LTE / 3G / 2G / H+ / H / E / G / 1X）：
+     * - 支持系统默认（无衬线字重 540）、跟随锁屏字体及 /system/fonts 下的自定义字体；
+     * - 100% 基准光学墨迹净高 9.0dp（80%=7.2dp ~ 120%=10.8dp），在 12.0dp 同高框内零裁切；
+     * - 使用复用 Path + RectF 的 Paint.getTextPath + computeBounds(rectF, true) 实测精确浮点墨迹边界，
+     *   将主字形墨迹垂直中点严格锚定在堆叠信号格光学中点 midY = (0.8dp + 11.8dp) / 2 = 6.3dp，
+     *   保证 80%~120% 全档居中平行误差 <= 0.5px 且 draw() 零每帧堆分配；
+     * - 对 5GA / 5GE：主部（5G）与后缀（A/E）独立两轮收敛求解字号，使后缀浮点墨迹净高精确为 2/3 主部净高并紧凑齐底；
+     * - 对 5G+ / 4G+ / 4.5G+ / H+ / LTE+：后缀 + 按 0.60× 主部净高紧贴主部顶边精排；
+     * - 完整转发 setTintList / setColorFilter 自动跟随状态栏深浅色。
      */
     static final class NetworkTypeDrawable extends Drawable {
         private static final float HEIGHT_DP = StackedSignalDrawable.HEIGHT_DP;
-        private static final float INK_BOTTOM_DP = StackedSignalDrawable.INK_BOTTOM_DP;
-        private static final float INK_HEIGHT_DP = StackedSignalDrawable.INK_HEIGHT_DP;
+        private static final float SIGNAL_INK_MID_DP =
+                (StackedSignalDrawable.INK_TOP_DP + StackedSignalDrawable.INK_BOTTOM_DP) * 0.5f; // 6.3dp
+        private static final float BASE_INK_HEIGHT_DP = 9.0f;
+        private static final float SUFFIX_BOTTOM_RATIO = 2f / 3f;
+        private static final float SUFFIX_PLUS_RATIO = 0.60f;
+        private static final float SUFFIX_BOTTOM_GAP_RATIO = 0.06f;
+        private static final float SUFFIX_PLUS_GAP_RATIO = 0.05f;
 
-        private static final int IOS_FONT_WEIGHT = 520;
+        private static final int DEFAULT_FONT_WEIGHT = 540;
         private static final float LETTER_SPACING = -0.02f;
         private static final float HORIZ_PAD_DP = 0.25f;
-        private static final Typeface IOS_TYPEFACE = createIosTypeface();
 
-        private static Typeface createIosTypeface() {
+        private static final int SUFFIX_NONE = 0;
+        private static final int SUFFIX_BOTTOM = 1; // 5GA / 5GE：后缀 2/3 净高齐底
+        private static final int SUFFIX_TOP = 2;    // 5G+ / 4G+ / H+ / LTE+：+ 0.60× 净高齐顶
+
+        static final Typeface DEFAULT_TYPEFACE = createDefaultTypeface();
+
+        private static Typeface createDefaultTypeface() {
             try {
-                return Typeface.create(Typeface.SANS_SERIF, IOS_FONT_WEIGHT, false);
+                return Typeface.create(Typeface.SANS_SERIF, DEFAULT_FONT_WEIGHT, false);
             } catch (Throwable t) {
                 return Typeface.SANS_SERIF;
             }
         }
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        private final Rect textBounds = new Rect();
+        private final Path measurePath = new Path();
+        private final Rect fallbackRect = new Rect();
+        private final RectF mainBounds = new RectF();
+        private final RectF suffixBounds = new RectF();
 
         private String label = "";
+        private String mainPart = "";
+        private String suffixPart = "";
+        private int suffixMode = SUFFIX_NONE;
+        private int scalePct = TYPE_SCALE_DEFAULT;
+        private Typeface typeface = DEFAULT_TYPEFACE;
+        private String fontVariationSettings;
+
         private float density;
         private int intrinsicW = 1;
         private int intrinsicH = 1;
@@ -1943,10 +2650,22 @@ final class SbSignalStack {
 
         private String cachedMeasureLabel;
         private float cachedMeasureBoxH = -1f;
-        private float cachedTextSize;
-        private int cachedBoundsLeft;
-        private int cachedBoundsWidth = 1;
-        private int cachedBoundsBottom;
+        private int cachedMeasureScale = -1;
+        private Typeface cachedMeasureTypeface;
+        private String cachedMeasureFontVar;
+
+        private float cachedMainTextSize;
+        private float cachedMainLeft;
+        private float cachedMainTop;
+        private float cachedMainBottom;
+        private float cachedMainWidth = 1f;
+
+        private float cachedSuffixTextSize;
+        private float cachedSuffixLeft;
+        private float cachedSuffixTop;
+        private float cachedSuffixBottom;
+        private float cachedSuffixGap;
+        private float cachedTotalInkWidth = 1f;
 
         private ColorFilter userFilter;
         private ColorStateList tintList;
@@ -1957,7 +2676,7 @@ final class SbSignalStack {
         private boolean hasTintFilter;
 
         NetworkTypeDrawable(float density) {
-            paint.setTypeface(IOS_TYPEFACE);
+            paint.setTypeface(DEFAULT_TYPEFACE);
             paint.setLetterSpacing(LETTER_SPACING);
             paint.setStyle(Paint.Style.FILL);
             paint.setTextAlign(Paint.Align.LEFT);
@@ -1977,10 +2696,49 @@ final class SbSignalStack {
             String normalized = nextLabel != null ? nextLabel : "";
             if (label.equals(normalized)) return false;
             label = normalized;
+            splitLabel(normalized);
             cachedMeasureLabel = null;
             recomputeIntrinsics();
             invalidateSelf();
             return true;
+        }
+
+        boolean setStyle(int nextScalePct, Typeface nextTypeface, String nextFontVar) {
+            int clampedScale = Math.max(TYPE_SCALE_MIN, Math.min(TYPE_SCALE_MAX, nextScalePct));
+            Typeface resolvedTf = nextTypeface != null ? nextTypeface : DEFAULT_TYPEFACE;
+            boolean sameScale = clampedScale == scalePct;
+            boolean sameTf = Objects.equals(typeface, resolvedTf);
+            boolean sameVar = Objects.equals(fontVariationSettings, nextFontVar);
+            if (sameScale && sameTf && sameVar) return false;
+
+            scalePct = clampedScale;
+            typeface = resolvedTf;
+            fontVariationSettings = nextFontVar;
+            paint.setTypeface(resolvedTf);
+            try {
+                paint.setFontVariationSettings(nextFontVar);
+            } catch (Throwable ignored) {
+            }
+            cachedMeasureLabel = null;
+            recomputeIntrinsics();
+            invalidateSelf();
+            return true;
+        }
+
+        private void splitLabel(String text) {
+            if ("5GA".equals(text) || "5GE".equals(text)) {
+                mainPart = text.substring(0, 2);
+                suffixPart = text.substring(2);
+                suffixMode = SUFFIX_BOTTOM;
+            } else if (text.length() > 1 && text.charAt(text.length() - 1) == '+') {
+                mainPart = text.substring(0, text.length() - 1);
+                suffixPart = "+";
+                suffixMode = SUFFIX_TOP;
+            } else {
+                mainPart = text;
+                suffixPart = "";
+                suffixMode = SUFFIX_NONE;
+            }
         }
 
         private void recomputeIntrinsics() {
@@ -1991,41 +2749,90 @@ final class SbSignalStack {
             }
             ensureMeasured(intrinsicH);
             int padPx = Math.max(1, Math.round(HORIZ_PAD_DP * density));
-            intrinsicW = Math.max(1, cachedBoundsWidth + padPx * 2);
+            intrinsicW = Math.max(1, (int) Math.ceil(cachedTotalInkWidth) + padPx * 2);
+        }
+
+        @SuppressWarnings("deprecation")
+        private boolean measureInkBounds(String text, float textSize, RectF out) {
+            paint.setTextSize(textSize);
+            measurePath.rewind();
+            paint.getTextPath(text, 0, text.length(), 0f, 0f, measurePath);
+            measurePath.computeBounds(out, true);
+            if (out.isEmpty() || out.height() <= 0.01f || out.width() <= 0.01f) {
+                paint.getTextBounds(text, 0, text.length(), fallbackRect);
+                out.set(fallbackRect);
+            }
+            return out.height() > 0.01f && out.width() > 0.01f;
+        }
+
+        private float solveTextSize(String text, float targetInkH, RectF outBounds) {
+            float size = Math.max(1f, targetInkH * 1.4f);
+            if (measureInkBounds(text, size, outBounds)) {
+                float h = outBounds.height();
+                if (h > 0.01f) {
+                    size = size * (targetInkH / h);
+                    if (measureInkBounds(text, size, outBounds)) {
+                        h = outBounds.height();
+                        if (h > 0.01f && Math.abs(h - targetInkH) > 0.05f) {
+                            size = size * (targetInkH / h);
+                            measureInkBounds(text, size, outBounds);
+                        }
+                    }
+                }
+            }
+            return size;
         }
 
         private void ensureMeasured(float boxHeightPx) {
             if (label.isEmpty() || boxHeightPx <= 0f) return;
             if (label.equals(cachedMeasureLabel)
-                    && Math.abs(boxHeightPx - cachedMeasureBoxH) < 0.01f) {
+                    && Math.abs(boxHeightPx - cachedMeasureBoxH) < 0.01f
+                    && scalePct == cachedMeasureScale
+                    && Objects.equals(typeface, cachedMeasureTypeface)
+                    && Objects.equals(fontVariationSettings, cachedMeasureFontVar)) {
                 return;
             }
             float sy = boxHeightPx / HEIGHT_DP;
-            float targetInkH = INK_HEIGHT_DP * sy;
+            float targetMainInkH = BASE_INK_HEIGHT_DP * (scalePct / 100f) * sy;
 
-            // 依据 getTextBounds 实测字符墨迹真实上下界做两轮收敛，确保墨迹净高精确等于 11.0dp
-            float size = Math.max(1f, targetInkH * 1.4f);
-            paint.setTextSize(size);
-            paint.getTextBounds(label, 0, label.length(), textBounds);
-            int h = textBounds.height();
-            if (h > 0) {
-                size = size * (targetInkH / h);
-                paint.setTextSize(size);
-                paint.getTextBounds(label, 0, label.length(), textBounds);
-                h = textBounds.height();
-                if (h > 0 && Math.abs(h - targetInkH) > 0.5f) {
-                    size = size * (targetInkH / h);
-                    paint.setTextSize(size);
-                    paint.getTextBounds(label, 0, label.length(), textBounds);
-                }
+            float mainSize = solveTextSize(mainPart, targetMainInkH, mainBounds);
+            float mainInkH = mainBounds.height() > 0.01f ? mainBounds.height() : targetMainInkH;
+            float mainInkW = Math.max(1f, mainBounds.width());
+
+            cachedMainTextSize = mainSize;
+            cachedMainLeft = mainBounds.left;
+            cachedMainTop = mainBounds.top;
+            cachedMainBottom = mainBounds.bottom;
+            cachedMainWidth = mainInkW;
+
+            if (suffixMode != SUFFIX_NONE && !suffixPart.isEmpty()) {
+                float suffixRatio = suffixMode == SUFFIX_BOTTOM ? SUFFIX_BOTTOM_RATIO : SUFFIX_PLUS_RATIO;
+                float gapRatio = suffixMode == SUFFIX_BOTTOM ? SUFFIX_BOTTOM_GAP_RATIO : SUFFIX_PLUS_GAP_RATIO;
+                float targetSuffixInkH = mainInkH * suffixRatio;
+                float suffixSize = solveTextSize(suffixPart, targetSuffixInkH, suffixBounds);
+                float suffixW = Math.max(1f, suffixBounds.width());
+                float gap = Math.max(0.5f, mainInkH * gapRatio);
+
+                cachedSuffixTextSize = suffixSize;
+                cachedSuffixLeft = suffixBounds.left;
+                cachedSuffixTop = suffixBounds.top;
+                cachedSuffixBottom = suffixBounds.bottom;
+                cachedSuffixGap = gap;
+                cachedTotalInkWidth = mainInkW + gap + suffixW;
+            } else {
+                cachedSuffixTextSize = 0f;
+                cachedSuffixLeft = 0f;
+                cachedSuffixTop = 0f;
+                cachedSuffixBottom = 0f;
+                cachedSuffixGap = 0f;
+                cachedTotalInkWidth = mainInkW;
             }
 
             cachedMeasureLabel = label;
             cachedMeasureBoxH = boxHeightPx;
-            cachedTextSize = size;
-            cachedBoundsLeft = textBounds.left;
-            cachedBoundsWidth = Math.max(1, textBounds.width());
-            cachedBoundsBottom = textBounds.bottom;
+            cachedMeasureScale = scalePct;
+            cachedMeasureTypeface = typeface;
+            cachedMeasureFontVar = fontVariationSettings;
         }
 
         @Override
@@ -2036,14 +2843,25 @@ final class SbSignalStack {
 
             float boxH = b.height();
             ensureMeasured(boxH);
-            paint.setTextSize(cachedTextSize);
             paint.setColor(0xFFFFFFFF);
             paint.setAlpha(alpha);
 
             float sy = boxH / HEIGHT_DP;
-            float baselineY = b.top + INK_BOTTOM_DP * sy - cachedBoundsBottom;
-            float drawX = b.left + (b.width() - cachedBoundsWidth) * 0.5f - cachedBoundsLeft;
-            canvas.drawText(label, drawX, baselineY, paint);
+            float midY = b.top + SIGNAL_INK_MID_DP * sy;
+            float mainBaselineY = midY - (cachedMainTop + cachedMainBottom) * 0.5f;
+            float startX = b.left + (b.width() - cachedTotalInkWidth) * 0.5f;
+
+            paint.setTextSize(cachedMainTextSize);
+            canvas.drawText(mainPart, startX - cachedMainLeft, mainBaselineY, paint);
+
+            if (suffixMode != SUFFIX_NONE && !suffixPart.isEmpty()) {
+                float suffixBaselineY = suffixMode == SUFFIX_BOTTOM
+                        ? (mainBaselineY + cachedMainBottom - cachedSuffixBottom)
+                        : (mainBaselineY + cachedMainTop - cachedSuffixTop);
+                float suffixX = startX + cachedMainWidth + cachedSuffixGap - cachedSuffixLeft;
+                paint.setTextSize(cachedSuffixTextSize);
+                canvas.drawText(suffixPart, suffixX, suffixBaselineY, paint);
+            }
         }
 
         @Override

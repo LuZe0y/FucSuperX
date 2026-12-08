@@ -27,6 +27,13 @@ final class I18nSub {
                 "Active on lock screen only; top bar uses custom status bar");
         put(m, "关闭自定义状态栏或锁屏同步后生效",
                 "Turn off custom status bar or lock screen sync to use");
+        put(m, "隐藏网络制式", "Hide network type");
+        put(m, "不显示右侧 5G/4G 标，仅保留堆叠信号格",
+                "Hide the 5G/4G badge on the right; keep stacked signal bars only");
+        put(m, "网络制式字体", "Network type font");
+        put(m, "网络制式大小", "Network type size");
+        put(m, "调节右侧网络制式图标大小，缩放时保持居中平行",
+                "Adjust the network type badge size on the right while staying centered");
 
         // 图标与样式
         put(m, "图标与样式", "Icons & Style");
@@ -96,6 +103,9 @@ final class I18nSub {
         put(m, "隐藏左侧时钟，显示在图标旁", "Hide left clock and show it next to the icon");
         put(m, "网速", "Network speed");
         put(m, "上下行合计", "Combined upload and download");
+        put(m, "网速样式", "Speed style");
+        put(m, "使用系统原生网速或自定义单行样式", "Use system native speed or custom single-line style");
+        put(m, "系统原生", "System native");
         put(m, "电池温度", "Battery temperature");
         put(m, "文字大小", "Text size");
 
