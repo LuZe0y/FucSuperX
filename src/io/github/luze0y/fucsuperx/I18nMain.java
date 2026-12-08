@@ -33,7 +33,7 @@ final class I18nMain {
         // 首页
         m.put("功能", "Features");
         m.put("原子岛", "Island");
-        m.put("玻璃材质与动画参数", "Glass material & animation settings");
+        m.put("液态玻璃、通知上岛与实况白名单", "Liquid glass, notifications & Live Updates");
         m.put("系统液态玻璃", "System Liquid Glass");
         m.put("通知、控制中心与锁屏材质", "Notifications, Control Center & Lock Screen");
         m.put("通知中心", "Notification Center");
@@ -61,32 +61,41 @@ final class I18nMain {
 
         // 原子岛
         m.put("总开关", "Master Switch");
-        m.put("调节原子岛", "Enable Island Glass");
-        m.put("关闭后恢复系统原版，切换时自动重启原子岛", "Restores stock style when off; restarts Island on toggle");
-        m.put("玻璃材质", "Glass Material");
-        m.put("材质强度", "Material Intensity");
-        m.put("强", "Strong");
-        m.put("中", "Medium");
-        m.put("过渡动画保持玻璃", "Keep Glass in Transitions");
-        m.put("应用展开与收回时保持玻璃效果", "Keep glass effect while expanding or collapsing apps");
-        m.put("逐帧同步材质区域", "Sync Material Per Frame");
-        m.put("修正动画过渡期间材质错位", "Fixes material misalignment during animations");
-        m.put("深浅色反相", "Adaptive Contrast");
-        m.put("亮色背景下自动反色文字与控件", "Inverts text and controls over bright backgrounds");
-        m.put("高级参数", "Advanced");
-        m.put("材质渲染模式", "Render Mode");
-        m.put("默认为 2，异常时可切换尝试", "Default is 2; switch if rendering looks off");
+        m.put("启用液态玻璃", "Enable Liquid Glass");
+        m.put("原生黑底半透液态玻璃，即时生效", "Native dark translucent liquid glass; applies immediately");
+        m.put("底色透明度", "Background Transparency");
+        m.put("越大越通透，0% 为纯黑", "Higher is clearer; 0% is solid black");
+        m.put("过透可能影响浅色背景可读性，可在精细调节中开启自动反相",
+                "High transparency may reduce readability on light backgrounds; enable Auto Invert in Fine Tuning");
+        m.put("胶囊与大卡分层", "Pill & Card Layering");
+        m.put("小胶囊深黑沉稳，大卡上黑下透配底部凝光", "Deep black pills; dark-to-clear cards with bottom glow");
+        m.put("莫奈取色光晕", "Monet Color Glow");
+        m.put("随专辑封面与应用图标叠加氛围光晕与彩边", "Tint glow and edges from album art and app icons");
+        m.put("精细调节", "Fine Tuning");
+        m.put("折射、高光、刷新率与自动反相", "Refraction, highlight, refresh rate & auto invert");
         m.put("材质刷新率", "Material Refresh Rate");
         m.put("动画撕裂时可固定为屏幕刷新率", "Lock to screen refresh rate if animations tear");
         m.put("模糊半径", "Blur Radius");
         m.put("0 为关闭", "0 to disable");
         m.put("折射强度", "Refraction Strength");
         m.put("折射范围", "Refraction Range");
-        m.put("最左端为默认", "Far left for default");
+        m.put("亮背景自动反相", "Auto Invert on Light Backgrounds");
+        m.put("高透明度下白底页面自动反色文字", "Invert text over light pages at high transparency");
+        m.put("胶囊布局", "Capsule Layout");
+        m.put("胶囊向左伸展", "Shift Capsule Left");
+        m.put("避免与状态栏右侧内容挤压", "Avoid crowding right-side status bar items");
+        m.put("跟随右侧时间", "Follow Clock");
+        m.put("始终左伸", "Always");
+        m.put("关闭", "Off");
+        m.put("排障", "Troubleshooting");
         m.put("诊断日志", "Diagnostic Logs");
         m.put("输出调试日志，排障时开启", "Output debug logs for troubleshooting");
         m.put("点按滑块右侧数值可恢复默认，修改即时生效。",
                 "Tap the value pill on a slider to reset. Changes apply immediately.");
+
+        // 通用材质词条（系统液态玻璃等共用）
+        m.put("材质强度", "Material Intensity");
+        m.put("高级参数", "Advanced");
 
         // 原子岛实况通知白名单
         m.put("实况通知白名单", "Live Updates Whitelist");

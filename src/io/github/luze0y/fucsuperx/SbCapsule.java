@@ -172,17 +172,6 @@ final class SbCapsule {
 
     private static Method mSetMaterial, mClear, mRegion, mAlpha, mFps, mLight, mGlass, mCustom13;
 
-    /** 原子岛（小胶囊 / 圆点）竖直中心的屏幕 y，未知时为 NaN。由 ModuleEntry 在原子岛绘制时上报。 */
-    private static volatile float islandCy = Float.NaN;
-    private static volatile WeakReference<View> sBg = new WeakReference<>(null);
-
-    static void reportIsland(float cy) {
-        if (!(cy > 0) || Math.abs(cy - islandCy) < 0.5f) return;
-        islandCy = cy;
-        View b = sBg.get();
-        if (b != null) b.post(b::invalidate); // 让状态栏重新走一次对齐
-    }
-
     SbCapsule(XposedModule module) {
         this.module = module;
     }
@@ -488,7 +477,6 @@ final class SbCapsule {
         wNotiIcons = new WeakReference<>(notiIcons);
         wCap = new WeakReference<>(cap);
         wBg = new WeakReference<>(bg);
-        sBg = new WeakReference<>(bg);
         refresh();
         Log.i(TAG, "sb capsule attached");
     }
@@ -567,8 +555,7 @@ final class SbCapsule {
         if (cap.getHeight() <= 0 || bg.getHeight() <= 0) return;
         sys.getLocationOnScreen(locA);
         ps.getLocationOnScreen(locB);
-        float isl = islandCy;
-        float c = Float.isNaN(isl) ? locA[1] + sys.getHeight() / 2f : isl;
+        float c = locA[1] + sys.getHeight() / 2f;
         // 锚定中轴：目标中心改为与原生电池中心的平均值；locA 此时已用完 sys 的位置
         if (centerAnchor) {
             View battery = wBattery.get();

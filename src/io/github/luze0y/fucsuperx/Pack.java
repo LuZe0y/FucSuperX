@@ -27,14 +27,18 @@ final class Pack {
     static final String[] NAMES = {"原子岛", "系统液态玻璃", "通知中心", "状态栏"};
     private static final String LETTERS = "isnb";
     /** 分组的参数包状态变化时通知各模块用的代表键（各模块按键名前缀过滤订阅）。 */
-    private static final String[] TRIGGER = {"island_glass", "sysglass_tint", "nc_clock_scale", "sb_capsule_tint"};
+    private static final String[] TRIGGER = {"island_glass_transparency", "sysglass_tint", "nc_clock_scale", "sb_capsule_tint"};
 
-    /** 各分组可分享的键与默认值（与模块界面一致）。顺序即分享码编号，只能在末尾追加。 */
+    /** 各分组可分享的键与默认值（与模块界面一致）。顺序即分享码编号，只能在末尾追加；空键为已废弃槽位的墓碑。 */
     static final String[][][] KEYS = {
             {
-                    {"island_glass", "strong"}, {"island_glass_trans", "1"}, {"island_glass_sync", "1"},
-                    {"island_glass_invert", "1"}, {"island_glass_ct", "2"}, {"island_glass_fps", "0"},
-                    {"island_glass_blur", "0"}, {"island_glass_refr", "-1"}, {"island_glass_refr_r", "-1"},
+                    {"", ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""},
+                    {"island_glass_fps", "0"}, {"island_glass_blur", "0.11"},
+                    {"island_glass_refr", "55"}, {"island_glass_refr_r", "22"},
+                    {"island_glass_transparency", "68"}, {"island_glass_sat", "38"},
+                    {"island_glass_light", "0.14"}, {"island_glass_light_w", "5"},
+                    {"island_glass_auto_invert", "0"}, {"island_left_shift", "auto"},
+                    {"island_glass_adaptive", "1"}, {"island_glass_monet", "1"},
             },
             {
                     {"sysglass_excl_other", "1"}, {"sysglass_tint", "1"}, {"sysglass_blur", "1"},
@@ -75,7 +79,11 @@ final class Pack {
     private static final Map<String, String> SEC = new HashMap<>();
 
     static {
-        for (int i = 0; i < KEYS.length; i++) for (String[] kd : KEYS[i]) SEC.put(kd[0], SECTIONS[i]);
+        for (int i = 0; i < KEYS.length; i++) {
+            for (String[] kd : KEYS[i]) {
+                if (!kd[0].isEmpty()) SEC.put(kd[0], SECTIONS[i]);
+            }
+        }
     }
 
     private Pack() {
@@ -113,7 +121,9 @@ final class Pack {
         StringBuilder b = new StringBuilder(MAGIC);
         for (int i = 0; i < KEYS.length; i++) {
             for (int j = 0; j < KEYS[i].length; j++) {
-                String v = values.get(KEYS[i][j][0]);
+                String key = KEYS[i][j][0];
+                if (key.isEmpty()) continue;
+                String v = values.get(key);
                 if (!validValue(v) || same(v, KEYS[i][j][1])) continue;
                 b.append(' ').append(LETTERS.charAt(i)).append(j + 1).append('=').append(v);
             }
@@ -160,14 +170,19 @@ final class Pack {
         if (at < 0) throw new IllegalArgumentException("没有找到以「" + MAGIC + "」开头的分享码");
         Parsed p = new Parsed();
         for (int i = 0; i < KEYS.length; i++) {
-            for (String[] kd : KEYS[i]) p.values.put(kd[0], kd[1]);
-            p.counts[i] = KEYS[i].length;
+            int active = 0;
+            for (String[] kd : KEYS[i]) {
+                if (kd[0].isEmpty()) continue;
+                p.values.put(kd[0], kd[1]);
+                active++;
+            }
+            p.counts[i] = active;
         }
         Matcher m = ITEM.matcher(text.substring(at + MAGIC.length()));
         while (m.find()) {
             int sec = LETTERS.indexOf(Character.toLowerCase(m.group(1).charAt(0)));
             int idx = Integer.parseInt(m.group(2)) - 1;
-            if (sec < 0 || idx < 0 || idx >= KEYS[sec].length) { // 来自更新的版本
+            if (sec < 0 || idx < 0 || idx >= KEYS[sec].length || KEYS[sec][idx][0].isEmpty()) { // 来自更新的版本或已废弃槽位
                 p.skipped++;
                 continue;
             }
@@ -175,6 +190,7 @@ final class Pack {
         }
         for (String[][] section : KEYS) {
             for (String[] kd : section) {
+                if (kd[0].isEmpty()) continue;
                 if (!same(p.values.get(kd[0]), kd[1])) p.changed++;
             }
         }

@@ -17,7 +17,6 @@ final class I18nSub {
         put(m, "自定义顶部图标、读数与玻璃背景", "Customize icons, readouts, and glass background");
         put(m, "点按滑块右侧数值可恢复默认。修改即时生效，无需 root。",
                 "Tap the value next to a slider to reset. Changes apply immediately without root.");
-        put(m, "写入失败：未连接 LSPosed 服务", "Save failed: LSPosed service not connected");
 
         // 原生状态栏
         put(m, "原生状态栏", "Native Status Bar");

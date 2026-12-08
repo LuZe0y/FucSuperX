@@ -64,8 +64,10 @@ public class SettingsActivity extends Activity {
     private FrameLayout bar;
     private View backBtn;
     private StatusBarPage statusBarPage;
+    private IslandPage islandPage;
     private IslandWhitelistPage islandWhitelistPage;
     private IslandNoticeAppsPage islandNoticeAppsPage;
+    private boolean islandFineExpanded;
     private String wlQuery = "";
     private boolean wlOtherExpanded;
     private String notiQuery = "";
@@ -263,7 +265,7 @@ public class SettingsActivity extends Activity {
         return true;
     }
 
-    private boolean flag(String key, String def) {
+    boolean flag(String key, String def) {
         return !"0".equals(Prop.get(key, def).trim());
     }
 
@@ -293,6 +295,10 @@ public class SettingsActivity extends Activity {
 
     private void build() {
         statusBarPage = null;
+        if (islandPage != null) {
+            islandFineExpanded = islandPage.isFineExpanded();
+            islandPage = null;
+        }
         if (islandWhitelistPage != null) {
             wlQuery = islandWhitelistPage.currentQuery();
             wlOtherExpanded = islandWhitelistPage.isOtherExpanded();
@@ -344,7 +350,7 @@ public class SettingsActivity extends Activity {
     private void buildMain() {
         heading(I18n.t("功能"), false);
         Card c = card();
-        c.link(I18n.t("原子岛"), I18n.t("玻璃材质与动画参数"), () ->
+        c.link(I18n.t("原子岛"), I18n.t("液态玻璃、通知上岛与实况白名单"), () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_ISLAND)));
         c.link(I18n.t("系统液态玻璃"), I18n.t("通知、控制中心与锁屏材质"), () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_SYSGLASS)));
@@ -416,192 +422,15 @@ public class SettingsActivity extends Activity {
     }
 
     private void buildIsland() {
-        boolean cp = copyBanner("island");
-        heading(I18n.t("总开关"), cp);
-        Card master = card();
-        LinearLayout controls = new LinearLayout(this);
-        controls.setOrientation(LinearLayout.VERTICAL);
-        boolean on = flag("persist.land.island_glass_on", "1");
-        master.toggle(I18n.t("调节原子岛"), I18n.t("关闭后恢复系统原版，切换时自动重启原子岛"), "persist.land.island_glass_on", "1",
-                enabled -> controls.setVisibility(enabled ? View.VISIBLE : View.GONE));
-        controls.setVisibility(on ? View.VISIBLE : View.GONE);
-        root.addView(controls, new LinearLayout.LayoutParams(-1, -2));
-
-        heading(controls, I18n.t("玻璃材质"), true);
-        Card c = card(controls);
-        c.segmented(I18n.t("材质强度"), null, "persist.land.island_glass", "strong",
-                new String[]{"strong", "medium", "folder"}, new String[]{I18n.t("强"), I18n.t("中"), "T0"});
-        c.toggle(I18n.t("过渡动画保持玻璃"), I18n.t("应用展开与收回时保持玻璃效果"), "persist.land.island_glass_trans", "1");
-        c.toggle(I18n.t("逐帧同步材质区域"), I18n.t("修正动画过渡期间材质错位"), "persist.land.island_glass_sync", "1");
-        c.toggle(I18n.t("深浅色反相"), I18n.t("亮色背景下自动反色文字与控件"), "persist.land.island_glass_invert", "1");
-
-        heading(controls, I18n.t("高级参数"), true);
-        c = card(controls);
-        c.segmented(I18n.t("材质渲染模式"), I18n.t("默认为 2，异常时可切换尝试"), "persist.land.island_glass_ct", "2",
-                new String[]{"0", "1", "2"}, new String[]{"0", "1", "2"});
-        c.segmented(I18n.t("材质刷新率"), I18n.t("动画撕裂时可固定为屏幕刷新率"), "persist.land.island_glass_fps", "0",
-                new String[]{"0", "60", "90", "120", "144"}, new String[]{I18n.t("自动"), "60", "90", "120", "144"});
-        c.slider(I18n.t("模糊半径"), I18n.t("0 为关闭"), "persist.land.island_glass_blur", "0", 0f, 0.3f, 0.005f, false, 3);
-        c.slider(I18n.t("折射强度"), I18n.t("最左端为默认"), "persist.land.island_glass_refr", "-1", 0f, 300f, 5f, true, 0);
-        c.slider(I18n.t("折射范围"), I18n.t("最左端为默认"), "persist.land.island_glass_refr_r", "-1", 0f, 120f, 1f, true, 0);
-        c.toggle(I18n.t("诊断日志"), I18n.t("输出调试日志，排障时开启"), "persist.land.island_glass_debug", "0");
-        footer(controls, I18n.t("点按滑块右侧数值可恢复默认，修改即时生效。"));
-
-        buildIslandWhitelistCard();
-        buildIslandNoticeCard();
-    }
-
-    /** 原子岛实况通知白名单分组（独立于原子岛玻璃总开关）。 */
-    private void buildIslandWhitelistCard() {
-        heading(I18n.t("实况通知白名单"), true);
-        Card wlCard = card();
-        final Card[] wlGroupRef = new Card[1];
-        boolean wlOn = flag(IslandWhitelist.PROP_ON, "0");
-        wlCard.toggle(
-                I18n.t("开放实况通知白名单"),
-                I18n.t("放行 Android 16 实况通知上岛，需在 LSPosed 勾选「系统框架」并重启"),
-                () -> flag(IslandWhitelist.PROP_ON, "0"),
-                enabled -> {
-                    if (!setSetting(IslandWhitelist.PROP_ON, enabled ? "1" : "0")) return false;
-                    if (wlGroupRef[0] != null) wlGroupRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
-                    if (enabled) ensureSystemFrameworkScope();
-                    return true;
-                });
-        Card wlGroup = wlCard.group();
-        wlGroupRef[0] = wlGroup;
-        final TextView[] appListSummaryRef = new TextView[1];
-        Runnable syncSummary = () -> {
-            if (appListSummaryRef[0] != null) {
-                appListSummaryRef[0].setText(islandWhitelistSummary());
-            }
-        };
-        wlGroup.segmented(
-                I18n.t("放行范围"),
-                null,
-                IslandWhitelist.PROP_MODE,
-                "all",
-                new String[]{"all", "custom"},
-                new String[]{I18n.t("全部应用"), I18n.t("指定应用")},
-                val -> syncSummary.run());
-        appListSummaryRef[0] = wlGroup.linkSummary(
-                I18n.t("应用列表"),
-                islandWhitelistSummary(),
-                () -> startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_ISLAND_WL)));
-        wlGroup.setVisibility(wlOn ? View.VISIBLE : View.GONE);
-        footer(I18n.t("需在对应应用的「应用通知管理」开启「显示实时活动」才会真正上岛；仅支持适配了 Android 16 实况通知的应用。"));
-    }
-
-    private String islandWhitelistSummary() {
-        String mode = Prop.get(IslandWhitelist.PROP_MODE, "all").trim();
-        if ("custom".equalsIgnoreCase(mode)) {
-            int count = IslandWhitelistPage.parsePackages(Prop.get(IslandWhitelist.PROP_PKGS, "")).size();
-            return I18n.f("已选 %d 个应用", count);
-        }
-        return I18n.t("查看已适配应用并前往授权");
+        boolean hasPack = copyBanner("island");
+        islandPage = new IslandPage(this, cAccent, hasPack, islandFineExpanded);
+        root.addView(islandPage, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void buildIslandWl() {
         islandWhitelistPage = new IslandWhitelistPage(this, dark, cCard, cTitle, cSummary, cDivider, cAccent, cTrackOff,
                 wlQuery, wlOtherExpanded);
         root.addView(islandWhitelistPage, new LinearLayout.LayoutParams(-1, -2));
-    }
-
-    /** 普通通知上原子岛分组（独立于原子岛玻璃总开关，无需 system 作用域）。 */
-    private void buildIslandNoticeCard() {
-        heading(I18n.t("普通通知上岛"), true);
-        Card notiCard = card();
-        final Card[] notiGroupRef = new Card[1];
-        boolean notiOn = flag(IslandNotice.PROP_ON, "0");
-        notiCard.toggle(
-                I18n.t("普通通知上岛"),
-                I18n.t("将普通消息通知以胶囊送上原子岛"),
-                IslandNotice.PROP_ON,
-                "0",
-                enabled -> {
-                    if (notiGroupRef[0] != null) {
-                        notiGroupRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
-                    }
-                });
-
-        Card notiGroup = notiCard.group();
-        notiGroupRef[0] = notiGroup;
-
-        final Card[] appsGroupRef = new Card[1];
-        final TextView[] appsSummaryRef = new TextView[1];
-        String mode = Prop.get(IslandNotice.PROP_MODE, "custom").trim();
-        boolean isCustom = !"all".equalsIgnoreCase(mode);
-
-        notiGroup.segmented(
-                I18n.t("生效应用"),
-                null,
-                IslandNotice.PROP_MODE,
-                "custom",
-                new String[]{"custom", "all"},
-                new String[]{I18n.t("指定应用"), I18n.t("全部应用")},
-                val -> {
-                    boolean showApps = !"all".equalsIgnoreCase(val);
-                    if (appsGroupRef[0] != null) {
-                        appsGroupRef[0].setVisibility(showApps ? View.VISIBLE : View.GONE);
-                    }
-                    if (appsSummaryRef[0] != null) {
-                        appsSummaryRef[0].setText(islandNoticeAppsSummary());
-                    }
-                });
-
-        Card appsGroup = notiGroup.group();
-        appsGroupRef[0] = appsGroup;
-        appsSummaryRef[0] = appsGroup.linkSummary(
-                I18n.t("选择应用"),
-                islandNoticeAppsSummary(),
-                () -> startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_ISLAND_NOTI)));
-        appsGroup.setVisibility(isCustom ? View.VISIBLE : View.GONE);
-
-        final Card[] durGroupRef = new Card[1];
-        boolean autoHide = flag(IslandNotice.PROP_AUTO_HIDE, "1");
-        notiGroup.toggle(
-                I18n.t("自动收回"),
-                I18n.t("超时后自动收起胶囊，关闭则常驻直到通知清除"),
-                IslandNotice.PROP_AUTO_HIDE,
-                "1",
-                enabled -> {
-                    if (durGroupRef[0] != null) {
-                        durGroupRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
-                    }
-                });
-
-        Card durGroup = notiGroup.group();
-        durGroupRef[0] = durGroup;
-        durGroup.slider(
-                I18n.t("停留时长"),
-                null,
-                IslandNotice.PROP_DURATION,
-                "5",
-                3f, 15f, 1f, false, 0, "s");
-        durGroup.setVisibility(autoHide ? View.VISIBLE : View.GONE);
-
-        notiGroup.toggle(
-                I18n.t("点击展开大卡"),
-                I18n.t("点击胶囊展开通知详情，关闭则直接打开应用"),
-                IslandNotice.PROP_BIG_CARD,
-                "1");
-        notiGroup.toggle(
-                I18n.t("替代悬浮通知"),
-                I18n.t("上岛时隐藏系统悬浮通知，避免重复弹窗"),
-                IslandNotice.PROP_SUPPRESS_HU,
-                "1");
-        notiGroup.toggle(
-                I18n.t("锁屏显示"),
-                I18n.t("允许普通通知在锁屏状态上岛"),
-                IslandNotice.PROP_LOCKSCREEN,
-                "0");
-
-        notiGroup.setVisibility(notiOn ? View.VISIBLE : View.GONE);
-        footer(I18n.t("自动排除常驻与实况通知，不抢占导航、通话或外卖等实况活动；实时生效无需重启。"));
-    }
-
-    private String islandNoticeAppsSummary() {
-        int count = IslandNoticeAppsPage.parsePackages(Prop.get(IslandNotice.PROP_PKGS, "")).size();
-        return count == 0 ? I18n.t("未选择应用") : I18n.f("已选 %d 个应用", count);
     }
 
     private void buildIslandNoti() {
@@ -885,7 +714,7 @@ public class SettingsActivity extends Activity {
     private static final String SYSTEM_FRAMEWORK = "system";
 
     /** 「开放实况通知白名单」需要系统框架（system）在作用域里：未勾选时向 LSPosed 申请并提示重启生效。 */
-    private void ensureSystemFrameworkScope() {
+    void ensureSystemFrameworkScope() {
         io.github.libxposed.service.XposedService s = Prop.service();
         if (s == null) return;
         try {
@@ -1032,14 +861,17 @@ public class SettingsActivity extends Activity {
     private int[] packCounts() {
         int[] n = new int[Pack.SECTIONS.length];
         for (int i = 0; i < Pack.SECTIONS.length; i++)
-            for (String[] kd : Pack.KEYS[i]) if (!Prop.get("persist.land." + Pack.PK + kd[0], "").isEmpty()) n[i]++;
+            for (String[] kd : Pack.KEYS[i])
+                if (!kd[0].isEmpty() && !Prop.get("persist.land." + Pack.PK + kd[0], "").isEmpty()) n[i]++;
         return n;
     }
 
     /** 当前实际生效的全部可分享参数。 */
     private java.util.Map<String, String> currentValues() {
         java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
-        for (String[][] sec : Pack.KEYS) for (String[] kd : sec) m.put(kd[0], Prop.get("persist.land." + kd[0], kd[1]).trim());
+        for (String[][] sec : Pack.KEYS)
+            for (String[] kd : sec)
+                if (!kd[0].isEmpty()) m.put(kd[0], Prop.get("persist.land." + kd[0], kd[1]).trim());
         return m;
     }
 
@@ -1694,7 +1526,7 @@ public class SettingsActivity extends Activity {
             return box;
         }
 
-        private TextView row(String title, String summary, View widget, View.OnClickListener click) {
+        TextView row(String title, String summary, View widget, View.OnClickListener click) {
             return row(text(title, 16, cTitle, false), summary, widget, click);
         }
 
@@ -1790,11 +1622,17 @@ public class SettingsActivity extends Activity {
          */
         void slider(String title, String summary, String key, String def, float min, float max, float step,
                     boolean allowDefault, int decimals) {
-            slider(title, summary, key, def, min, max, step, allowDefault, decimals, null);
+            slider(title, summary, key, def, min, max, step, allowDefault, decimals, null, null);
         }
 
         void slider(String title, String summary, String key, String def, float min, float max, float step,
                     boolean allowDefault, int decimals, String unit) {
+            slider(title, summary, key, def, min, max, step, allowDefault, decimals, unit, null);
+        }
+
+        void slider(String title, String summary, String key, String def, float min, float max, float step,
+                    boolean allowDefault, int decimals, String unit,
+                    java.util.function.Function<Float, String> dynamicSummary) {
             TextView val = text("", 13.5f, cSummary, 500);
             val.setGravity(Gravity.CENTER);
             val.setSingleLine(true);
@@ -1804,8 +1642,17 @@ public class SettingsActivity extends Activity {
             GradientDrawable valBg = new GradientDrawable();
             valBg.setCornerRadius(dp(8));
             val.setBackground(valBg);
-            LinearLayout box = block(title, summary, val);
+            LinearLayout box = block(title, dynamicSummary != null ? "" : summary, val);
             box.setPadding(dp(14), dp(13), dp(14), dp(9));
+            TextView summaryView = null;
+            if (dynamicSummary != null) {
+                LinearLayout top = (LinearLayout) box.getChildAt(0);
+                LinearLayout texts = (LinearLayout) top.getChildAt(0);
+                if (texts.getChildCount() > 1 && texts.getChildAt(1) instanceof TextView) {
+                    summaryView = (TextView) texts.getChildAt(1);
+                }
+            }
+            final TextView dynSummaryView = summaryView;
             Slider s = new Slider(getContext());
             final int n = Math.max(1, Math.round((max - min) / step)), off = allowDefault ? 1 : 0;
             s.max = n + off;
@@ -1824,6 +1671,7 @@ public class SettingsActivity extends Activity {
                     v = Float.parseFloat(def);
                 }
                 if (allowDefault && v < 0) return 0;
+                if (!allowDefault && min >= 0f && v < 0f) v = Float.parseFloat(def);
                 return off + Math.max(0, Math.min(n, Math.round((v - min) / step)));
             };
             final int defIdx = toIdx.applyAsInt(def);
@@ -1836,6 +1684,16 @@ public class SettingsActivity extends Activity {
                 boolean modified = idx != defIdx;
                 val.setTextColor(modified ? cAccent : cSummary);
                 valBg.setColor(modified ? withAlpha(cAccent, dark ? 0x2E : 0x1A) : cTrackOff);
+                if (dynSummaryView != null) {
+                    float cur = allowDefault && idx == 0 ? -1f : min + (idx - off) * step;
+                    String text = dynamicSummary.apply(cur);
+                    if (text == null || text.isEmpty()) {
+                        dynSummaryView.setVisibility(View.GONE);
+                    } else {
+                        dynSummaryView.setVisibility(View.VISIBLE);
+                        dynSummaryView.setText(text);
+                    }
+                }
             };
             final String[] last = {null};
             final long[] lastAt = {0};
@@ -3397,7 +3255,9 @@ public class SettingsActivity extends Activity {
         /** 替换参数包：清掉旧的 pk_*，写入新值，并打开 enable 里各分组的使用开关。 */
         static boolean writePack(java.util.Map<String, String> vals, java.util.List<String> enable) {
             return edit(e -> {
-                for (String[][] sec : Pack.KEYS) for (String[] kd : sec) e.remove(Pack.PK + kd[0]);
+                for (String[][] sec : Pack.KEYS)
+                    for (String[] kd : sec)
+                        if (!kd[0].isEmpty()) e.remove(Pack.PK + kd[0]);
                 for (java.util.Map.Entry<String, String> x : vals.entrySet()) {
                     if (Pack.section(x.getKey()) != null && Pack.validValue(x.getValue()))
                         e.putString(Pack.PK + x.getKey(), x.getValue());
@@ -3421,7 +3281,9 @@ public class SettingsActivity extends Activity {
                     if (using(s)) restore(e, s, base);
                     e.putString("copy_" + s, "0");
                 }
-                for (String[][] sec : Pack.KEYS) for (String[] kd : sec) e.remove(Pack.PK + kd[0]);
+                for (String[][] sec : Pack.KEYS)
+                    for (String[] kd : sec)
+                        if (!kd[0].isEmpty()) e.remove(Pack.PK + kd[0]);
                 e.remove("pack_from");
             });
         }
@@ -3432,6 +3294,7 @@ public class SettingsActivity extends Activity {
             for (int i = 0; i < Pack.SECTIONS.length; i++) {
                 if (!Pack.SECTIONS[i].equals(sec)) continue;
                 for (String[] kd : Pack.KEYS[i]) {
+                    if (kd[0].isEmpty()) continue;
                     String v = base.get(kd[0]);
                     if (Pack.validValue(v)) e.putString(kd[0], v);
                 }
