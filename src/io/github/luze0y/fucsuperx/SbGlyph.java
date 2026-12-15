@@ -468,10 +468,13 @@ final class SbGlyph {
     private void drawBatteryRing(Canvas c, float cx, float cy, float radius, float fraction, int track, int lit) {
         oval.set(cx - radius, cy - radius, cx + radius, cy + radius);
         arc(c, 270f, 630f, track);
-        if (fraction > 0f) arc(c, 270f, drain.clockwise() ? 270f + 360f * fraction : 270f - 360f * fraction, lit);
+        if (fraction > 0f) {
+            float sweep = 360f * fraction;
+            arc(c, drain.clockwise() ? 270f : 270f - sweep, drain.clockwise() ? 270f + sweep : 270f, lit);
+        }
     }
 
-    /** 从底边中央沿整个轮廓顺时针描边。 */
+    /** 电量沿圆角方框轮廓点亮：支持上/下起点、顺/逆时针与顶部槽位缺口。 */
     private void drawRoundedBattery(Canvas c, float cx, float cy, float corner, float fraction, int track, int lit,
                                     boolean bottomStart, boolean topSlot) {
         float half = (width - sw) / 2f;
@@ -479,31 +482,71 @@ final class SbGlyph {
         float top = cy - r, bottom = cy + r;
         float diameter = 2f * corner;
         float gapW = topSlot ? Math.min(half * 1.6f, (2f * r + sw) * 0.4f) : 0f;
+        float halfGap = gapW / 2f;
         path.rewind();
-        path.moveTo(cx - gapW / 2f, bottom);
-        path.lineTo(left + corner, bottom);
-        path.arcTo(left, bottom - diameter, left + diameter, bottom, 90f, 90f, false);
-        path.lineTo(left, top + corner);
-        path.arcTo(left, top, left + diameter, top + diameter, 180f, 90f, false);
-        path.lineTo(right - corner, top);
-        path.arcTo(right - diameter, top, right, top + diameter, 270f, 90f, false);
-        path.lineTo(right, bottom - corner);
-        path.arcTo(right - diameter, bottom - diameter, right, bottom, 0f, 90f, false);
-        path.lineTo(cx + gapW / 2f, bottom);
-        if (gapW == 0f) path.close();
+        if (gapW > 0f) {
+            // Open the contour at the top gap, starting on its right edge and going clockwise.
+            path.moveTo(cx + halfGap, top);
+            path.lineTo(right - corner, top);
+            path.arcTo(right - diameter, top, right, top + diameter, 270f, 90f, false);
+            path.lineTo(right, bottom - corner);
+            path.arcTo(right - diameter, bottom - diameter, right, bottom, 0f, 90f, false);
+            path.lineTo(left + corner, bottom);
+            path.arcTo(left, bottom - diameter, left + diameter, bottom, 90f, 90f, false);
+            path.lineTo(left, top + corner);
+            path.arcTo(left, top, left + diameter, top + diameter, 180f, 90f, false);
+            path.lineTo(cx - halfGap, top);
+        } else {
+            // Closed contour starting at bottom center.
+            path.moveTo(cx, bottom);
+            path.lineTo(left + corner, bottom);
+            path.arcTo(left, bottom - diameter, left + diameter, bottom, 90f, 90f, false);
+            path.lineTo(left, top + corner);
+            path.arcTo(left, top, left + diameter, top + diameter, 180f, 90f, false);
+            path.lineTo(right - corner, top);
+            path.arcTo(right - diameter, top, right, top + diameter, 270f, 90f, false);
+            path.lineTo(right, bottom - corner);
+            path.arcTo(right - diameter, bottom - diameter, right, bottom, 0f, 90f, false);
+            path.close();
+        }
         pStroke.setColor(track);
         c.drawPath(path, pStroke);
-        if (fraction <= 0f || fraction >= 1f) return;
+        if (fraction <= 0f) return;
+        if (fraction >= 1f || lit == track) {
+            pStroke.setColor(lit);
+            c.drawPath(path, pStroke);
+            return;
+        }
         measure.setPath(path, false);
         float length = measure.getLength(), litLength = length * fraction;
+        boolean clockwise = drain.clockwise();
+        boolean gap = gapW > 0f;
+        // Without a gap, path[0] is bottom center and path[length/2] is top center.
+        // With a top gap, path[0] is the gap's right edge and path[length/2] is bottom center.
+        float start = gap
+                ? (bottomStart ? length / 2f : (clockwise ? 0f : length))
+                : (bottomStart ? 0f : length / 2f);
         progress.rewind();
-        if (bottomStart) {
-            if (drain.clockwise()) measure.getSegment(length / 2f, Math.min(length, length / 2f + litLength), progress, true);
-            else measure.getSegment(Math.max(0f, length / 2f - litLength), length / 2f, progress, true);
+        if (clockwise) {
+            float end = start + litLength;
+            if (end <= length) {
+                measure.getSegment(start, end, progress, true);
+            } else {
+                measure.getSegment(start, length, progress, true);
+                measure.getSegment(0f, end - length, progress, gap);
+            }
         } else {
-            float begin = gapW / 2f, end = (drain.clockwise() ? begin : length / 2f) + litLength;
-            measure.getSegment(Math.min(begin, length), Math.min(end, length), progress, true);
-            if (end > length) measure.getSegment(0f, end - length, progress, gapW != 0f);
+            float begin = start - litLength;
+            if (begin >= 0f) {
+                measure.getSegment(begin, start, progress, true);
+            } else if (gap) {
+                measure.getSegment(0f, start, progress, true);
+                measure.getSegment(length + begin, length, progress, true);
+            } else {
+                // Draw the wrapped part first so the second segment joins at bottom center.
+                measure.getSegment(length + begin, length, progress, true);
+                if (start > 0f) measure.getSegment(0f, start, progress, false);
+            }
         }
         pStroke.setColor(lit);
         c.drawPath(progress, pStroke);

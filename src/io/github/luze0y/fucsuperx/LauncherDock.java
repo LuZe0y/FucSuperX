@@ -49,7 +49,9 @@ final class LauncherDock {
     private volatile boolean on;
     private volatile float tintK = 1f, alphaK = 1f, blurK = 1f;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Map<View, float[]> last = new WeakHashMap<>(); // {maskAlpha, color, builderAlpha, blurFactor}
+    private final Map<View, float[]> last = new WeakHashMap<>(); // {maskAlpha, colorAlpha, builderAlpha, blurFactor}
+    private final Map<View, Integer> lastColors = new WeakHashMap<>();
+    private final Map<View, Object> dockBuilders = new WeakHashMap<>();
     private final Map<Class<?>, Boolean> classCache = new WeakHashMap<>();
     /** Material SDK builder -> 目标 View，避免每次取字段。 */
     private final Map<Object, View> builderViews = new WeakHashMap<>();
@@ -123,6 +125,7 @@ final class LauncherDock {
                 View v = (View) chain.getThisObject();
                 int c = (Integer) chain.getArg(0);
                 remember(v, 1, Color.alpha(c));
+                lastColors.put(v, c);
                 if (!on || tintK == 1f) return chain.proceed();
                 int a = Math.max(0, Math.min(255, Math.round(Color.alpha(c) * tintK)));
                 int out = (c & 0x00FFFFFF) | (a << 24);
@@ -156,9 +159,9 @@ final class LauncherDock {
                     }
                 }
                 if (v == null || !isDock(v)) return chain.proceed();
-                if (v == null) return chain.proceed();
                 float raw = (Float) a;
                 if (!Float.isFinite(raw)) return chain.proceed();
+                dockBuilders.put(v, self);
                 remember(v, 2, raw);
                 if (!on || alphaK == 1f) return chain.proceed();
                 return chain.proceed(new Object[]{clampF(raw * alphaK)});
@@ -200,9 +203,11 @@ final class LauncherDock {
                 if (v == null) continue;
                 try {
                     if (mQ != null && Float.isFinite(r[0])) { mQ.invoke(v, r[0]); n++; }
-                    if (mSetColor != null && Float.isFinite(r[1])) {
-                        int c = Color.WHITE;
-                        mSetColor.invoke(v, (c & 0x00FFFFFF) | ((int) r[1] << 24));
+                    Integer color = lastColors.get(v);
+                    if (mSetColor != null && color != null) { mSetColor.invoke(v, color); n++; }
+                    Object builder = dockBuilders.get(v);
+                    if (mBuilderAlpha != null && builder != null && Float.isFinite(r[2])) {
+                        mBuilderAlpha.invoke(builder, r[2]);
                         n++;
                     }
                 } catch (Throwable ignored) {
@@ -212,7 +217,9 @@ final class LauncherDock {
                     + " blur=" + blurK + " hosts=" + last.size() + " calls=" + n);
         };
         Conf.subscribe(k -> {
-            if (k != null && k.startsWith("persist.land.dock")) {
+            String key = Conf.key(k);
+            if ("dock_on".equals(key) || "dock_tint".equals(key)
+                    || "dock_alpha".equals(key) || "dock_blur".equals(key)) {
                 main.removeCallbacks(replay);
                 main.postDelayed(replay, 80);
             }
