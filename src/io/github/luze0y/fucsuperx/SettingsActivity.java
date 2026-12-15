@@ -462,6 +462,15 @@ public class SettingsActivity extends Activity {
                 "persist.land.sysglass_excl_other", "1");
         exclGroup.setVisibility(glassOn ? View.VISIBLE : View.GONE);
 
+        heading(I18n.t("应用液态玻璃"), true);
+        Card appGlass = card();
+        appGlass.toggle(I18n.t("负一屏与连接中心"),
+                I18n.t("调节这两个应用的原生玻璃材质；负一屏整屏模糊单独设置"),
+                "persist.land.sysglass_apps", "0");
+        appGlass.slider(I18n.t("负一屏背景模糊（%）"), I18n.t("包括滑动过渡背景与负一屏背景模糊层"),
+                HiboardGlass.PROP_BLUR, HiboardGlass.DEFAULT_BLUR,
+                0f, 100f, 1f, false, 0);
+
         heading(I18n.t("深色玻璃"), true);
         Card darkCard = card();
         final Card[] depthRef = new Card[1];
@@ -515,7 +524,92 @@ public class SettingsActivity extends Activity {
                 "persist.land.sysglass_bg_blur", "1", 0.05f, 5f, 0.05f, false, 2);
         bgBlurGroup.setVisibility(glassOn ? View.VISIBLE : View.GONE);
 
+        heading(I18n.t("桌面"), true);
+        Card dockCard = card();
+        boolean dockOn = flag(LauncherDock.PROP_ON, "0");
+        boolean dockExpanded = flag("persist.land.dock_menu_expanded", "0");
+        Card[] dockSettingsRef = new Card[1];
+        dockCard.toggle(I18n.t("Dock 栏"), I18n.t("调节 Dock 栏的浓度、不透明度与模糊强度，仍由系统绘制"),
+                LauncherDock.PROP_ON, "0", enabled -> {
+                    if (dockSettingsRef[0] != null) {
+                        dockSettingsRef[0].setVisibility(enabled && flag("persist.land.dock_menu_expanded", "0")
+                                ? View.VISIBLE : View.GONE);
+                    }
+                });
+        dockCard.toggle(I18n.t("展开 Dock 栏设置"), I18n.t("显示 Dock 栏的材质参数"),
+                "persist.land.dock_menu_expanded", "0", expanded -> {
+                    if (dockSettingsRef[0] != null) {
+                        dockSettingsRef[0].setVisibility(expanded && flag(LauncherDock.PROP_ON, "0")
+                                ? View.VISIBLE : View.GONE);
+                    }
+                });
+        Card dockSettings = dockCard.group();
+        dockSettingsRef[0] = dockSettings;
+        dockSettings.slider(I18n.t("浓度"), I18n.t("遮罩与底色的透明度倍数"), "persist.land.dock_tint", "1", 0f, 3f, 0.05f, false, 2);
+        dockSettings.slider(I18n.t("整体不透明度"), I18n.t("材质 alpha 倍数"), "persist.land.dock_alpha", "1", 0f, 1f, 0.05f, false, 2);
+        dockSettings.slider(I18n.t("模糊强度"), I18n.t("1.00 为系统原值，只往下降"), "persist.land.dock_blur", "1", 0f, 1f, 0.05f, false, 2);
+        dockSettings.setVisibility(dockOn && dockExpanded ? View.VISIBLE : View.GONE);
+
+        Card widgetCard = card();
+        boolean widgetOn = flag(LauncherWidget.PROP_ON, "0");
+        boolean widgetExpanded = flag("persist.land.widget_menu_expanded", "0");
+        Card[] widgetSettingsRef = new Card[1];
+        widgetCard.toggle(I18n.t("桌面小组件"), I18n.t("调节小组件背景板的不透明度，仍由系统绘制"),
+                LauncherWidget.PROP_ON, "0", enabled -> {
+                    if (widgetSettingsRef[0] != null) {
+                        widgetSettingsRef[0].setVisibility(enabled && flag("persist.land.widget_menu_expanded", "0")
+                                ? View.VISIBLE : View.GONE);
+                    }
+                });
+        widgetCard.toggle(I18n.t("展开小组件设置"), I18n.t("显示小组件背景板参数"),
+                "persist.land.widget_menu_expanded", "0", expanded -> {
+                    if (widgetSettingsRef[0] != null) {
+                        widgetSettingsRef[0].setVisibility(expanded && flag(LauncherWidget.PROP_ON, "0")
+                                ? View.VISIBLE : View.GONE);
+                    }
+                });
+        Card widgetSettings = widgetCard.group();
+        widgetSettingsRef[0] = widgetSettings;
+        widgetSettings.slider(I18n.t("背景不透明度"), I18n.t("0.00 完全隐藏背景板，1.00 为原值"),
+                "persist.land.widget_alpha", "1", 0f, 1f, 0.05f, false, 2);
+        widgetTextColorRow(widgetSettings, "深色背景文字（原白字）", WidgetTextColor.WHITE);
+        widgetTextColorRow(widgetSettings, "浅色背景文字（原黑字）", WidgetTextColor.BLACK);
+        widgetSettings.setVisibility(widgetOn && widgetExpanded ? View.VISIBLE : View.GONE);
+
         footer(I18n.t("倍数 1.00 为系统原值；点按滑块右侧数值可恢复默认。原子岛不受本页影响。"));
+    }
+
+    private void widgetTextColorRow(Card card, String label, String key) {
+        TextView value = valueText();
+        Runnable refresh = () -> {
+            int color = WidgetTextColor.parse(Prop.get(key, WidgetTextColor.AUTO));
+            value.setText(color == 0 ? I18n.t("跟随系统") : WidgetTextColor.format(color));
+        };
+        refresh.run();
+        card.row(I18n.t(label), null, withChevron(value), v -> {
+            android.widget.EditText input = new android.widget.EditText(this);
+            input.setSingleLine(true);
+            input.setHint("#FFFFFF");
+            input.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            int previous = WidgetTextColor.parse(Prop.get(key, WidgetTextColor.AUTO));
+            if (previous != 0) input.setText(WidgetTextColor.format(previous));
+            FrameLayout box = new FrameLayout(this);
+            styleInput(input);
+            box.addView(input);
+            new DialogBuilder().setTitle(I18n.t(label)).setView(box)
+                    .setMessage(I18n.t("输入六位 HEX 色值，例如 #FFAA00；留空则跟随系统。"))
+                    .setNegativeButton(I18n.t("取消"), null)
+                    .setPositiveButton(I18n.t("保存"), (d, w) -> {
+                        String text = input.getText().toString().trim();
+                        int color = WidgetTextColor.parse(text);
+                        if (!text.isEmpty() && color == 0) {
+                            toast(I18n.t("请输入有效的六位 HEX 色值"));
+                            return;
+                        }
+                        if (setSetting(key, color == 0 ? WidgetTextColor.AUTO : WidgetTextColor.format(color))) refresh.run();
+                        else toast(I18n.t(WRITE_FAIL));
+                    }).show();
+        });
     }
 
     /** 通知中心背景、顶部时间与日期。 */
@@ -3374,7 +3468,10 @@ public class SettingsActivity extends Activity {
         }
 
         static boolean set(String key, String value) {
-            if (!key.matches("persist\\.land\\.[a-z_]+") || !value.matches("[A-Za-z0-9._-]{1,32}")) return false;
+            if (key == null || value == null || !key.matches("persist\\.land\\.[a-z_]+")) return false;
+            boolean plainValue = value.matches("[A-Za-z0-9._-]{1,32}");
+            boolean hexColor = value.matches("#[0-9A-Fa-f]{6}");
+            if (!plainValue && !hexColor) return false;
             android.content.SharedPreferences p = prefs;
             if (p != null) {
                 try {

@@ -108,6 +108,7 @@ final class SbCapsule {
     private static final String CLOCK = "com.android.systemui.statusbar.policy.Clock";
     private static final String DARK = "com.android.systemui.plugins.DarkIconDispatcher";
     private static final String SLOT_NETWORK_SPEED = "network_speed";
+    private static final String SLOT_VPN = "vpn";
     /** 由胶囊接管、从图标容器隐藏的槽位（原生网速模式下动态放行 network_speed）。 */
     private static final String[] HIDE_WITH_SPEED = {SLOT_NETWORK_SPEED, "mobile", "wifi", "airplane"};
     private static final String[] HIDE_WITHOUT_SPEED = {"mobile", "wifi", "airplane"};
@@ -120,6 +121,8 @@ final class SbCapsule {
     private final XposedModule module;
     private volatile boolean on = true, glassOn = false, hideClock = false, showSpeed = true, showTemp = true, colorful = false;
     private volatile String speedStyle = SPEED_CUSTOM;
+    private boolean mergeVpn; // main thread
+    private volatile SbGlyph.Drain drain = SbGlyph.Drain.AUTO;
     private volatile String tone = "auto";
     private int style = 1;
     private SbGlyph.Layout layout;
@@ -275,7 +278,7 @@ final class SbCapsule {
         Method measure = sic.getDeclaredMethod("onMeasure", int.class, int.class);
         module.hook(measure).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object v = chain.getThisObject();
-            if (v == wIcons.get()) syncIgnored((ViewGroup) v, on, shouldHideNativeSpeedTop(), added, false);
+            if (v == wIcons.get()) syncIgnored((ViewGroup) v, on, shouldHideNativeSpeedTop(), mergesVpn(wCap.get()), added, false);
             else if (keyguardBar != null) keyguardBar.beforeMeasure(v);
             return chain.proceed();
         });
@@ -383,8 +386,10 @@ final class SbCapsule {
         showSpeed = flag("sb_capsule_speed", true);
         String ss = Conf.get(PROP_SPEED_STYLE, SPEED_CUSTOM).trim();
         speedStyle = SPEED_NATIVE.equals(ss) ? SPEED_NATIVE : SPEED_CUSTOM;
+        drain = SbGlyph.Drain.read(Conf.get("persist.land.sb_capsule_drain", "AUTO"));
         showTemp = flag("sb_capsule_temp", true);
         colorful = flag("sb_capsule_color", false);
+        mergeVpn = flag("sb_capsule_merge_vpn", false);
         String t = Conf.get("persist.land.sb_capsule_tone", "auto").trim();
         tone = "dark".equals(t) || "light".equals(t) ? t : "auto";
         style = SbGlyph.style(Conf.get("persist.land.sb_capsule_style", "1"));
@@ -394,7 +399,7 @@ final class SbCapsule {
         centerAnchor = flag("sb_capsule_center", false);
         centerOffset = num("sb_capsule_offset", 0f, -16f, 16f);
         hDp = num("sb_capsule_h", 32f, 20f, 48f);
-        ringDp = num("sb_capsule_ring", 32f, 16f, 35f);
+        ringDp = num("sb_capsule_ring", 32f, 10f, 35f);
         textK = num("sb_capsule_text", 1f, 0.6f, 1.4f);
         ringWK = num("sb_capsule_ring_w", 1f, 0.5f, 1.6f);
         dotK = num("sb_capsule_dot_w", 1f, 0.5f, 1.6f);
@@ -557,7 +562,7 @@ final class SbCapsule {
                 selfSet = false;
             }
         }
-        syncIgnored(icons, on, shouldHideNativeSpeedTop(), added, true);
+        syncIgnored(icons, on, shouldHideNativeSpeedTop(), mergesVpn(wCap.get()), added, true);
         cap.reload();
         if (on) syncSqueeze(true);
         else icons.requestLayout();
@@ -579,7 +584,7 @@ final class SbCapsule {
         if (sys == null) return 0;
         int want = px(sys, dp);
         if (ps == null || ps.getHeight() == 0) return want;
-        return Math.max(px(sys, 16), Math.min(want, ps.getHeight() - 2 * px(sys, 1)));
+        return Math.max(px(sys, 10), Math.min(want, ps.getHeight() - 2 * px(sys, 1)));
     }
 
     /**
@@ -761,7 +766,7 @@ final class SbCapsule {
         }
         if (nativeYieldChanged) {
             nativeSpeedYielded = nextNativeYield;
-            syncIgnored(icons, on, shouldHideNativeSpeedTop(), added, true);
+            syncIgnored(icons, on, shouldHideNativeSpeedTop(), mergesVpn(wCap.get()), added, true);
         }
         if (tierChanged || nativeYieldChanged || edgeChanged) {
             lastIslandEdge = active ? edge : Float.NaN;
@@ -796,6 +801,17 @@ final class SbCapsule {
         boolean rtl = icons.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
         boolean hideAll = squeezeTier > TIER_FULL || nativeSpeedYielded;
         boolean checkEdge = !hideAll && islandActive && !Float.isNaN(islandEdgeScreen);
+        // Do not drop the native VPN fallback as a secondary icon.
+        Object vpnState = null;
+        if (mergeVpn && !mergesVpn(wCap.get())) {
+            for (int i = 0; i < icons.getChildCount(); i++) {
+                View child = icons.getChildAt(i);
+                if (SLOT_VPN.equals(slotOf(child))) {
+                    vpnState = viewStateOf(icons, child);
+                    break;
+                }
+            }
+        }
         Object netSpeedState = null;
         boolean yieldMinorBeforeSpeed = false;
         if (checkEdge && useNativeSpeed()) {
@@ -820,7 +836,7 @@ final class SbCapsule {
         try {
             for (int i = 0; i < n; i++) {
                 Object st = states.get(i);
-                if (st == null) continue;
+                if (st == null || st == vpnState) continue;
                 if (fStateVis.getInt(st) == ICON_STATE_HIDDEN) continue;
                 boolean isNetSpeed = netSpeedState != null && st == netSpeedState;
                 boolean yield = hideAll;
@@ -964,8 +980,20 @@ final class SbCapsule {
         }
     }
 
+    private boolean mergesVpn(Cap cap) {
+        return cap != null && cap.vpnPaintedNet == cap.net && canTintVpn(cap);
+    }
+
+    private boolean canTintVpn(Cap cap) {
+        return on && mergeVpn && cap.isAttachedToWindow() && cap.isShown()
+                && cap.vpnTransport == cap.net && cap.getHeight() > 0 && cap.getWidth() > 0
+                && SbGlyph.hasVpnIndicator(style, layout, cap.net, cap.airplane ? "" : cap.cellType());
+    }
+
+
     @SuppressWarnings("unchecked")
-    private void syncIgnored(ViewGroup icons, boolean hide, boolean hideSpeed, Set<String> added, boolean relayout) {
+    private void syncIgnored(ViewGroup icons, boolean hide, boolean hideSpeed, boolean hideVpn,
+                             Set<String> added, boolean relayout) {
         Set<String> set;
         try {
             set = (Set<String>) fIgnored.get(icons);
@@ -984,6 +1012,14 @@ final class SbCapsule {
             }
             if (!hideSpeed && added.remove(SLOT_NETWORK_SPEED)) {
                 changed |= set.remove(SLOT_NETWORK_SPEED);
+            }
+            if (hideVpn) {
+                if (set.add(SLOT_VPN)) {
+                    added.add(SLOT_VPN);
+                    changed = true;
+                }
+            } else if (added.remove(SLOT_VPN)) {
+                changed |= set.remove(SLOT_VPN);
             }
         } else if (!added.isEmpty()) {
             for (String s : added) changed |= set.remove(s);
@@ -1055,19 +1091,19 @@ final class SbCapsule {
                 Log.i(TAG, "sb capsule: keyguard icons restored");
             }
             boolean hideSpeed = !useNativeSpeed();
-            syncIgnored(right, enabled, hideSpeed, added, true);
-            if (left != null) syncIgnored(left, enabled, hideSpeed, leftAdded, true);
+            syncIgnored(right, enabled, hideSpeed, mergesVpn(view), added, true);
+            if (left != null) syncIgnored(left, enabled, hideSpeed, mergesVpn(view), leftAdded, true);
         }
 
         void beforeMeasure(Object container) {
             if (cap.get() == null) return;
             boolean hideSpeed = !useNativeSpeed();
             if (container == icons.get()) {
-                syncIgnored((ViewGroup) container, true, hideSpeed, added, false);
+                syncIgnored((ViewGroup) container, true, hideSpeed, mergesVpn(cap.get()), added, false);
                 View bat = battery.get();
                 if (bat != null) hideBattery(bat);
             } else if (container == leftIcons.get()) {
-                syncIgnored((ViewGroup) container, true, hideSpeed, leftAdded, false);
+                syncIgnored((ViewGroup) container, true, hideSpeed, mergesVpn(cap.get()), leftAdded, false);
             }
         }
 
@@ -1363,6 +1399,21 @@ final class SbCapsule {
         // 所有已连接的 Wi-Fi 网络（双 WLAN 时为两个）：网络 → 信号格数；副 Wi-Fi 为默认网络以外的那个
         private final java.util.Map<Network, Integer> wifiNets = new java.util.HashMap<>();
         private Network defNet;
+        private NetworkCapabilities defaultCaps;
+        private final java.util.Map<Network, Integer> vpnNetworks = new java.util.HashMap<>();
+        private int vpnTransport, vpnPaintedNet;
+        private boolean vpnShown;
+
+        private void syncVpnIcon() {
+            boolean show = mergesVpn(this);
+            if (show == vpnShown) return;
+            vpnShown = show;
+            KeyguardBar kg = keyguardBar;
+            ViewGroup right = keyguard ? (kg == null ? null : kg.icons.get()) : wIcons.get();
+            ViewGroup left = keyguard && kg != null ? kg.leftIcons.get() : null;
+            if (right != null) right.post(right::requestLayout);
+            if (left != null) left.post(left::requestLayout);
+        }
         private int wifi2 = -1; // 副 Wi-Fi 信号格数，没有副 Wi-Fi 时为 -1
 
         // 几何（本视图坐标）。左侧文字区宽度 Lw（按当前挤压档位），圆环区宽度 Rw（永不缩放）
@@ -1408,7 +1459,7 @@ final class SbCapsule {
             tierH = h;
             tierDensity = d;
             tierDirty = false;
-            glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
+            glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain);
             float glyphW = glyph.width();
             float rPadR = h * 0.12f;
             boolean customSpeed = useCustomSpeed();
@@ -1548,7 +1599,8 @@ final class SbCapsule {
             @Override
             public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
                 defNet = n;
-                onCaps(nc);
+                defaultCaps = nc;
+                updateNetwork();
                 updateWifi2();
             }
 
@@ -1556,10 +1608,40 @@ final class SbCapsule {
             public void onLost(Network n) {
                 if (defNet != null && !defNet.equals(n)) return;
                 defNet = null;
-                onCaps(null);
+                defaultCaps = null;
+                updateNetwork();
                 updateWifi2();
             }
         };
+
+        // The user VPN is not necessarily reported as SystemUI's default network.
+        private final ConnectivityManager.NetworkCallback vpnCb = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
+                if (isVpn(nc)) {
+                    int route = physicalMask(nc);
+                    vpnNetworks.put(n, route == 0 ? SbGlyph.VPN_UNKNOWN_ROUTE : route);
+                    updateNetwork();
+                } else if (vpnNetworks.remove(n) != null) {
+                    updateNetwork();
+                }
+            }
+
+            @Override
+            public void onLost(Network n) {
+                if (vpnNetworks.remove(n) != null) updateNetwork();
+            }
+        };
+
+        private static boolean isVpn(NetworkCapabilities nc) {
+            return nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        }
+
+        private static int physicalMask(NetworkCapabilities nc) {
+            if (nc == null) return 0;
+            return (isWifi(nc) ? NET_WIFI : 0)
+                    | (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? NET_CELL : 0);
+        }
 
         /** 监听所有 Wi-Fi 网络（含双 WLAN 的第二个），用来画副 Wi-Fi。 */
         private final ConnectivityManager.NetworkCallback wifiCb = new ConnectivityManager.NetworkCallback() {
@@ -1701,6 +1783,13 @@ final class SbCapsule {
             } catch (Throwable t) {
                 Log.w(TAG, "sb capsule network callback failed", t);
             }
+            try {
+                ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+                if (cm != null) cm.registerNetworkCallback(new android.net.NetworkRequest.Builder()
+                        .clearCapabilities().addTransportType(NetworkCapabilities.TRANSPORT_VPN).build(), vpnCb, MAIN);
+            } catch (Throwable t) {
+                Log.w(TAG, "sb capsule: dedicated VPN listener unavailable", t);
+            }
             registerWifi(c);
             try {
                 c.getSystemService(SubscriptionManager.class).addOnSubscriptionsChangedListener(c.getMainExecutor(), subL);
@@ -1733,7 +1822,15 @@ final class SbCapsule {
                 c.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifiCb);
             } catch (Throwable ignored) {
             }
+            try {
+                c.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(vpnCb);
+            } catch (Throwable ignored) {
+            }
             defNet = null;
+            defaultCaps = null;
+            vpnNetworks.clear();
+            vpnTransport = vpnPaintedNet = net = NET_NONE;
+            syncVpnIcon();
             wifiNets.clear();
             wifi2 = -1;
             try {
@@ -1792,6 +1889,8 @@ final class SbCapsule {
 
         void reload() {
             tierDirty = true;
+            vpnPaintedNet = NET_NONE;
+            if (isAttachedToWindow()) updateNetwork();
             lastBytes = -1;
             if (!keyguard) {
                 removeCallbacks(tick);
@@ -1825,25 +1924,35 @@ final class SbCapsule {
             }
         }
 
-        private void onCaps(NetworkCapabilities nc) {
-            int n = NET_NONE;
-            if (nc != null) {
-                if (isWifi(nc)) {
-                    n = NET_WIFI;
-                    int rssi = Integer.MIN_VALUE;
-                    if (nc.getTransportInfo() instanceof WifiInfo) rssi = ((WifiInfo) nc.getTransportInfo()).getRssi();
-                    if (rssi != Integer.MIN_VALUE && rssi > -127) wifiArcs = arcsFor(rssi);
-                } else if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                    n = NET_CELL;
-                } else if (nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
-                    n = NET_WIFI;
-                    wifiArcs = 3;
-                }
+        private void updateNetwork() {
+            NetworkCapabilities nc = defaultCaps;
+            int physical = physicalMask(nc);
+            boolean defaultVpn = isVpn(nc);
+            int observed = 0;
+            if (defaultVpn) {
+                Integer received = vpnNetworks.get(defNet);
+                observed = physical != 0 ? physical : received == null ? SbGlyph.VPN_UNKNOWN_ROUTE : received;
+            } else {
+                for (int route : vpnNetworks.values()) observed |= route;
+            }
+            int target = SbGlyph.resolveVpnTransport(observed, defaultVpn ? NET_NONE : physical);
+            int n = (physical & NET_WIFI) != 0 ? NET_WIFI : (physical & NET_CELL) != 0 ? NET_CELL : NET_NONE;
+            if (mergeVpn && target != NET_NONE) n = target;
+            if (n == NET_NONE && nc != null && !defaultVpn && nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                n = NET_WIFI;
+                wifiArcs = 3;
+            }
+            if (n == NET_WIFI && nc != null && nc.getTransportInfo() instanceof WifiInfo info) {
+                int rssi = info.getRssi();
+                if (rssi != Integer.MIN_VALUE && rssi > -127) wifiArcs = arcsFor(rssi);
             }
             if (n != net) {
                 net = n;
                 dds = SubscriptionManager.getDefaultDataSubscriptionId();
             }
+            if (vpnTransport != target || vpnPaintedNet != net) vpnPaintedNet = NET_NONE;
+            vpnTransport = target;
+            syncVpnIcon();
             invalidate();
         }
 
@@ -1953,7 +2062,7 @@ final class SbCapsule {
                 compact = tierCount > 0 && tierCompact[t];
                 applyReadoutsForTier(h, t);
             } else {
-                glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi);
+                glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain);
             }
             boolean empty = keyguard || readouts.width() <= 0f;
             padL = empty ? 0f : (compact ? H * 0.03f : H * 0.1f);
@@ -2001,6 +2110,7 @@ final class SbCapsule {
             glyphData.quick = quick;
             glyphData.powerSave = powerSave;
             glyphData.airplane = airplane;
+            glyphData.vpn = canTintVpn(this);
             glyphData.net = net;
             glyphData.wifiArcs = wifiArcs;
             glyphData.wifi2 = wifi2;
@@ -2010,7 +2120,10 @@ final class SbCapsule {
                 Sim sim = sims.get(i);
                 glyphData.signal[i] = sim.inService ? sim.lv : 0;
             }
-            glyph.draw(c, visW - ringPadR - glyph.width() / 2f, H / 2f, glyphData, keyguard ? keyguardColor : fg, colorful);
+            boolean painted = glyph.draw(c, visW - ringPadR - glyph.width() / 2f, H / 2f,
+                    glyphData, keyguard ? keyguardColor : fg, colorful);
+            vpnPaintedNet = painted ? net : NET_NONE;
+            syncVpnIcon();
         }
 
         /** 当前数据卡的网络制式（4G / 5G 等），没有时为空串。 */

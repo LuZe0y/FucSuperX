@@ -2,4 +2,7 @@ system
 com.android.systemui
 com.vivo.systemuiplugin
 com.android.settings
+com.bbk.launcher2
+com.vivo.hiboard
+com.vivo.connbase.connectcenter
 com.bbk.updater

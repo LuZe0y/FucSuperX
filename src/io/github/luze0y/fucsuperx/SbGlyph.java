@@ -2,11 +2,13 @@ package io.github.luze0y.fucsuperx;
 
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 
 import java.util.function.BiFunction;
@@ -14,6 +16,36 @@ import java.util.function.BiFunction;
 /** 状态栏图标绘制，由 SystemUI 和设置页的预览共用。 */
 final class SbGlyph {
     static final int NET_NONE = 0, NET_WIFI = 1, NET_CELL = 2;
+
+    static final int VPN_UNKNOWN_ROUTE = 4;
+
+    static int resolveVpnTransport(int observed, int defaultPhysical) {
+        if (observed == NET_WIFI || observed == NET_CELL) return observed;
+        if (observed == VPN_UNKNOWN_ROUTE && (defaultPhysical == NET_WIFI || defaultPhysical == NET_CELL)) {
+            return defaultPhysical;
+        }
+        return NET_NONE;
+    }
+
+    /** Keep the native VPN indicator unless the current glyph can actually show its replacement. */
+    static boolean hasVpnIndicator(int style, Layout layout, int network, String cellType) {
+        if (network != NET_WIFI && (network != NET_CELL || cellType.isEmpty())) return false;
+        if (style != 4 || layout == null) return true;
+        Widget target = network == NET_WIFI ? Widget.WIFI : Widget.TYPE;
+        return matchesVpnSlot(layout.top(), target) || matchesVpnSlot(layout.middle(), target)
+                || matchesVpnSlot(layout.bottom(), target)
+                || (layout.form() == Form.CAPSULE && matchesVpnSlot(layout.capsuleUpper(), target));
+    }
+
+    private static boolean matchesVpnSlot(Widget widget, Widget target) {
+        return widget == Widget.AUTO_NET || widget == target;
+    }
+
+    static int vpnTint(int foreground) {
+        int brightness = (299 * ((foreground >>> 16) & 255) + 587 * ((foreground >>> 8) & 255)
+                + 114 * (foreground & 255)) / 1000;
+        return (foreground & 0xff000000) | (brightness >= 128 ? 0x52c4ff : 0x0058b0);
+    }
     private static final int GREEN = 0xFF34C759, AMBER = 0xFFFFB800, RED = 0xFFFF3B30, GOLD = 0xFFFFC83D;
     private static final float CAPSULE_RATIO = 2.16f;
     private static final float[] RING3_ANG = {34.5f, 11.5f, -11.5f, -34.5f}; // 自下而上 1→4 格
@@ -25,25 +57,102 @@ final class SbGlyph {
     enum Form { RING, CAPSULE, RECT, SIDE } // 正方形沿用 RECT 保存值，兼容旧参数包
     enum Widget { NONE, LEVEL, LEVEL_BOLT, AUTO_NET, WIFI, WIFI2, TYPE, SIGNAL, SIGNAL2, PLANE, BOLT }
 
-    record Layout(Form form, Widget top, Widget middle, Widget bottom) {
+    /** 电量衰减方向：起点为上/下，方向为顺/逆时针。AUTO 保持旧版默认行为。 */
+    enum Drain {
+        AUTO(false, true), DOWN(true, true), UP(false, true), CW(true, false), CCW(false, false);
+        private final boolean topStart, clockwise;
+        Drain(boolean topStart, boolean clockwise) { this.topStart = topStart; this.clockwise = clockwise; }
+        boolean fromBottom() { return !topStart; }
+        boolean clockwise() { return clockwise; }
+        static Drain read(String value) {
+            if (value == null) return AUTO;
+            try { return Enum.valueOf(Drain.class, value.trim().toUpperCase(java.util.Locale.ROOT)); }
+            catch (IllegalArgumentException e) { return AUTO; }
+        }
+    }
+
+    static final int SLOT_SIZE_DEFAULT = 100, SLOT_SIZE_MIN = 50, SLOT_SIZE_MAX = 125;
+
+    static final int CAPSULE_ROUNDNESS_DEFAULT = 60, CAPSULE_ROUNDNESS_MAX = 200;
+    static final String CAPSULE_ROUNDNESS = "persist.land.sb_capsule_corner_roundness";
+
+    // At 0% preserve the previous contour; shorten the flat-edge handles as roundness rises.
+    static float capsuleCornerHandle(float roundness) {
+        // Preserve the existing curve up to 100%. Beyond it, shorten the flat-edge
+        // handle a little further while keeping it positive and all joins unchanged.
+        return .50f - .0032f * Math.min(roundness, 100f)
+                - .002f * Math.max(0f, Math.min(roundness, 140f) - 100f);
+    }
+
+    /** Quarter cap in normalized coordinates, split into two C2-joined cubics.
+     * x goes outwards from the flat edge; y goes inwards towards the cap tip. */
+    record CapsuleQuarter(float a, float b, float x, float y, float bx, float by, float cx, float cy) {
+        static final float SPLIT = .15f;
+
+        static CapsuleQuarter at(float amount) {
+            float t = SPLIT, q = 1f - t, old = capsuleCornerHandle(140f);
+            // Split the 140% cubic at t; these are the left segment's handles and endpoint.
+            float a0 = t * old;
+            float b0 = 2f * q * t * old + t * t;
+            float y0 = t * t * t;
+            float u = Math.max(0f, Math.min(1f, (amount - 140f) / (CAPSULE_ROUNDNESS_MAX - 140f)));
+            float a = a0 + (.077f - a0) * u;
+            float b = b0 + (.155f - b0) * u;
+            float y = y0 + (.013f - y0) * u;
+            float k = q / t;
+            // Solve the remaining control points for equal first/second derivatives at the
+            // split, a flat entry with zero curvature, and a vertical tangent at the tip.
+            float x = t * t * (1f + 2f * k * (1f + k) * b - k * k * a);
+            return new CapsuleQuarter(a, b, x, y, x + k * (x - b), (1f + k) * y,
+                    1f, y / (t * t));
+        }
+
+        void append(Path p, float edge, float flat, float tipY, float sx, boolean reverse) {
+            float tip = edge + sx, sy = tipY - flat;
+            if (!reverse) {
+                p.cubicTo(edge + sx * a, flat, edge + sx * b, flat, edge + sx * x, flat + sy * y);
+                p.cubicTo(edge + sx * bx, flat + sy * by, tip, flat + sy * cy, tip, tipY);
+            } else {
+                p.cubicTo(tip, flat + sy * cy, edge + sx * bx, flat + sy * by, edge + sx * x, flat + sy * y);
+                p.cubicTo(edge + sx * b, flat, edge + sx * a, flat, edge, flat);
+            }
+        }
+    }
+
+    record Layout(Form form, Widget top, Widget middle, Widget bottom,
+                  float topScale, float middleScale, float bottomScale, float capsuleRoundness,
+                  Widget capsuleUpper, float capsuleUpperScale) {
         static Layout read(BiFunction<String, String, String> get) {
             return new Layout(
                     readEnum(Form.RING, get.apply("persist.land.sb_capsule_form", "RING")),
                     readEnum(Widget.LEVEL, get.apply("persist.land.sb_capsule_zone_top", "LEVEL")),
                     readEnum(Widget.WIFI, get.apply("persist.land.sb_capsule_zone_mid", "WIFI")),
-                    readEnum(Widget.SIGNAL, get.apply("persist.land.sb_capsule_zone_bot", "SIGNAL")));
+                    readEnum(Widget.SIGNAL, get.apply("persist.land.sb_capsule_zone_bot", "SIGNAL")),
+                    readScale(get, "top"), readScale(get, "mid"), readScale(get, "bot"),
+                    number(get.apply(CAPSULE_ROUNDNESS, Integer.toString(CAPSULE_ROUNDNESS_DEFAULT)),
+                            CAPSULE_ROUNDNESS_DEFAULT, 0f, CAPSULE_ROUNDNESS_MAX),
+                    readEnum(Widget.NONE, get.apply("persist.land.sb_capsule_zone_upper", "NONE")),
+                    readScale(get, "upper"));
+        }
+
+        private static float readScale(BiFunction<String, String, String> get, String slot) {
+            return number(get.apply("persist.land.sb_capsule_zone_" + slot + "_size", "100"),
+                    SLOT_SIZE_DEFAULT, SLOT_SIZE_MIN, SLOT_SIZE_MAX) / 100f;
         }
 
         Layout withForm(Form form) {
-            return new Layout(form, top, middle, bottom);
+            return new Layout(form, top, middle, bottom, topScale, middleScale, bottomScale, capsuleRoundness,
+                    capsuleUpper, capsuleUpperScale);
         }
 
         boolean hasSignal() {
-            return isSignal(top) || isSignal(middle) || isSignal(bottom);
+            return isSignal(top) || isSignal(middle) || isSignal(bottom)
+                    || (form == Form.CAPSULE && isSignal(capsuleUpper));
         }
 
         boolean hasSecondaryWifi() {
-            return top == Widget.WIFI2 || middle == Widget.WIFI2 || bottom == Widget.WIFI2;
+            return top == Widget.WIFI2 || middle == Widget.WIFI2 || bottom == Widget.WIFI2
+                    || (form == Form.CAPSULE && capsuleUpper == Widget.WIFI2);
         }
 
         private static boolean isSignal(Widget widget) {
@@ -83,6 +192,7 @@ final class SbGlyph {
     static final class Data {
         int level = -1;
         boolean charging, quick, powerSave, airplane;
+        boolean vpn;
         int net = NET_NONE, wifiArcs, wifi2 = -1;
         String cellType = "";
         int simCount;
@@ -95,10 +205,17 @@ final class SbGlyph {
     private final RectF oval = new RectF();
     private final Path path = new Path(), progress = new Path();
     private final PathMeasure measure = new PathMeasure();
+    private final float[] capsulePoint = new float[2];
+    private final Matrix capsuleMatrix = new Matrix();
+    private SweepGradient capsuleShader;
+    private int capsuleFirst, capsuleLast;
+    private float capsuleStop;
     private Data data;
     private int fg, style;
-    private boolean colorful, showDualWifi;
+    private boolean colorful, showDualWifi, vpnPainted;
     private Layout layout;
+    private CapsuleQuarter capsuleQuarter;
+    private Drain drain = Drain.AUTO;
     private float r, sw, sd, capNum, width;
 
     SbGlyph() {
@@ -114,9 +231,15 @@ final class SbGlyph {
 
     void configure(float height, float diameter, float ringScale, float dotScale, int style, Layout layout,
                    boolean showDualWifi) {
+        configure(height, diameter, ringScale, dotScale, style, layout, showDualWifi, Drain.AUTO);
+    }
+
+    void configure(float height, float diameter, float ringScale, float dotScale, int style, Layout layout,
+                   boolean showDualWifi, Drain drain) {
         this.style = style == 4 && layout == null ? 1 : style;
         this.layout = layout;
         this.showDualWifi = showDualWifi;
+        this.drain = drain == null ? Drain.AUTO : drain;
         float d = Math.min(diameter, height);
         pNum.setTextSize(d * 0.245f);
         pNum.getTextBounds("8", 0, 1, bounds);
@@ -127,6 +250,7 @@ final class SbGlyph {
             capNum = bounds.height();
         }
         if (this.style == 4 && layout.form() == Form.CAPSULE) {
+            capsuleQuarter = layout.capsuleRoundness() > 140f ? CapsuleQuarter.at(layout.capsuleRoundness()) : null;
             sw = d * 0.083f * ringScale;
             sd = d * 0.108f * dotScale;
             r = (d - Math.max(sw, sd)) / 2f;
@@ -144,8 +268,9 @@ final class SbGlyph {
         return width;
     }
 
-    void draw(Canvas c, float cx, float cy, Data data, int fg, boolean colorful) {
-        if (r <= 0f) return;
+    boolean draw(Canvas c, float cx, float cy, Data data, int fg, boolean colorful) {
+        vpnPainted = false;
+        if (r <= 0f) return false;
         this.data = data;
         this.fg = fg;
         this.colorful = colorful;
@@ -156,6 +281,7 @@ final class SbGlyph {
             case 4 -> drawCustom(c, cx, cy, track);
             default -> drawRing1(c, cx, cy, track);
         }
+        return vpnPainted;
     }
 
     private int litColor() {
@@ -171,13 +297,14 @@ final class SbGlyph {
         float fraction = Math.max(0f, Math.min(1f, data.level / 100f));
         int lit = litColor();
         pStroke.setStrokeWidth(sw);
+        boolean bottomStart = drain.fromBottom();
         switch (layout.form()) {
             case RING -> drawBatteryRing(c, cx, cy, r, fraction, track, lit);
             case CAPSULE -> {
-                drawCapsule(c, cx, cy, fraction, track, lit);
+                drawCapsule(c, cx, cy, fraction, track, lit, bottomStart);
                 return;
             }
-            case RECT -> drawRoundedBattery(c, cx, cy, Math.min(r, 1.5f * sw), fraction, track, lit);
+            case RECT -> drawRoundedBattery(c, cx, cy, Math.min(r, 1.5f * sw), fraction, track, lit, bottomStart, layout.top() != Widget.NONE);
             case SIDE -> {
                 float ringX = cx - width / 2f + d * 0.34f;
                 drawBatteryRing(c, ringX, cy, r * 0.65f, fraction, track, lit);
@@ -186,14 +313,14 @@ final class SbGlyph {
         }
         float spacing = d * (layout.form() == Form.RING ? 0.25f : 0.27f);
         boolean pair = dualWifi() && !layout.hasSecondaryWifi();
-        drawWidget(c, layout.top(), cx, cy - spacing, d, track, pair, false);
+        drawWidget(c, layout.top(), cx, cy - spacing, d, track, pair, false, layout.topScale());
         pair &= !usesPrimaryWifi(layout.top());
-        drawWidget(c, layout.middle(), cx, cy, d, track, pair, false);
+        drawWidget(c, layout.middle(), cx, cy, d, track, pair, false, layout.middleScale());
         pair &= !usesPrimaryWifi(layout.middle());
-        drawWidget(c, layout.bottom(), cx, cy + spacing, d, track, pair, false);
+        drawWidget(c, layout.bottom(), cx, cy + spacing, d, track, pair, false, layout.bottomScale());
     }
 
-    private void drawCapsule(Canvas c, float cx, float cy, float fraction, int track, int lit) {
+    private void drawCapsule(Canvas c, float cx, float cy, float fraction, int track, int lit, boolean bottomStart) {
         float d = width / CAPSULE_RATIO;
         float halfStraight = (width - sw) / 2f - r;
         float top = cy - r, bottom = cy + r;
@@ -204,66 +331,156 @@ final class SbGlyph {
             default -> -1;
         };
         float padding = sw / 2f + d * 0.035f;
-        float dot = sim >= 0 && sim < data.simCount ? Math.min(sd, (halfStraight - padding) / 2.75f) : 0f;
+        float dot = sim >= 0 && sim < data.simCount ? Math.min(sd * layout.bottomScale(), (halfStraight - padding) / 2.75f) : 0f;
         float gap = dot > 0f ? dot * 2.75f + padding
-                : sim >= 0 || bottomWidget == Widget.NONE ? 0f : Math.min(halfStraight, d * 0.28f);
+                : sim >= 0 || bottomWidget == Widget.NONE ? 0f : Math.min(halfStraight, d * 0.28f * layout.bottomScale());
+        Widget upperWidget = layout.capsuleUpper();
+        int upperSim = switch (upperWidget) {
+            case SIGNAL -> 0;
+            case SIGNAL2 -> 1;
+            default -> -1;
+        };
+        float upperDot = upperSim >= 0 && upperSim < data.simCount
+                ? Math.min(sd * layout.capsuleUpperScale(), (halfStraight - padding) / 2.75f) : 0f;
+        float upperGap = upperDot > 0f ? upperDot * 2.75f + padding
+                : upperSim >= 0 || upperWidget == Widget.NONE ? 0f
+                : Math.min(halfStraight, d * .28f * layout.capsuleUpperScale());
 
-        drawCapsuleOutline(c, cx, top, bottom, halfStraight, gap, d * 0.4f, fraction, track, lit);
+        drawCapsuleOutline(c, cx, top, bottom, halfStraight, gap, upperGap, fraction, track, lit, bottomStart);
         // 沿用已有槽位的保存值，上方移到右侧，中间移到左侧。
         boolean pair = dualWifi() && !layout.hasSecondaryWifi();
-        drawWidget(c, layout.top(), cx + d * 0.47f, cy, d, track, pair, true);
+        drawWidget(c, layout.top(), cx + d * 0.47f, cy, d, track, pair, true, layout.topScale());
         pair &= !usesPrimaryWifi(layout.top());
-        drawWidget(c, layout.middle(), cx - d * 0.47f, cy, d, track, pair, true);
+        drawWidget(c, layout.middle(), cx - d * 0.47f, cy, d, track, pair, true, layout.middleScale());
+        pair &= !usesPrimaryWifi(layout.middle());
+        if (upperDot > 0f) {
+            drawSignalDots(c, upperSim, cx, top, upperDot, upperDot * 1.5f, track);
+        } else if (upperGap > 0f) {
+            drawWidget(c, upperWidget, cx, top + d * .11f, d * .8f, track, pair, false,
+                    layout.capsuleUpperScale());
+        }
+        pair &= !usesPrimaryWifi(upperWidget);
         if (dot > 0f) {
             drawSignalDots(c, sim, cx, bottom, dot, dot * 1.5f, track);
         } else if (gap > 0f) {
-            pair &= !usesPrimaryWifi(layout.middle());
-            drawWidget(c, bottomWidget, cx, bottom - d * 0.11f, d * 0.8f, track, pair, false);
+            drawWidget(c, bottomWidget, cx, bottom - d * 0.11f, d * 0.8f, track, pair, false, layout.bottomScale());
         }
     }
 
     private void drawCapsuleOutline(Canvas c, float cx, float top, float bottom, float halfStraight, float gap,
-                                    float startOffset, float fraction, int track, int lit) {
+                                    float upperGap, float fraction, int track, int lit, boolean bottomStart) {
         float left = cx - halfStraight, right = cx + halfStraight;
+        float cy = (top + bottom) * .5f;
+        boolean onlyUpperGap = upperGap > 0f && gap == 0f;
         path.rewind();
-        path.moveTo(cx - gap, bottom);
-        path.lineTo(left, bottom);
-        path.arcTo(left - r, top, left + r, bottom, 90f, 180f, false);
-        path.lineTo(right, top);
-        path.arcTo(right - r, top, right + r, bottom, 270f, 180f, false);
-        path.lineTo(cx + gap, bottom);
-        if (gap == 0f) path.close();
+        if (onlyUpperGap) {
+            // One continuous contour: do not overlap two round caps at bottom center.
+            path.moveTo(cx + upperGap, top);
+            path.lineTo(right, top);
+            capsuleEnd(right, top, bottom, cy, r, false);
+            path.lineTo(left, bottom);
+            capsuleEnd(left, top, bottom, cy, -r, true);
+            path.lineTo(cx - upperGap, top);
+        } else {
+            // Clockwise from the left edge of the bottom gap.
+            path.moveTo(cx - gap, bottom);
+            path.lineTo(left, bottom);
+            capsuleEnd(left, top, bottom, cy, -r, true);
+            if (upperGap > 0f) {
+                path.lineTo(cx - upperGap, top);
+                path.moveTo(cx + upperGap, top);
+            }
+            path.lineTo(right, top);
+            capsuleEnd(right, top, bottom, cy, r, false);
+            path.lineTo(cx + gap, bottom);
+            if (gap == 0f && upperGap == 0f) path.close();
+        }
 
-        pStroke.setColor(fraction >= 1f ? lit : track);
-        c.drawPath(path, pStroke);
-        if (fraction <= 0f || fraction >= 1f) return;
-
-        // 电量从顶边偏右处顺时针点亮，底边的图标缺口不计入描边长度。
+        // Rasterize the outline once. Drawing a second stroke over the track
+        // compounds antialias coverage along both edges of the lit section.
+        if (fraction <= 0f || fraction >= 1f || lit == track) {
+            pStroke.setColor(fraction >= 1f ? lit : track);
+            c.drawPath(path, pStroke);
+            return;
+        }
+        boolean clockwise = drain.clockwise();
         measure.setPath(path, false);
         float length = measure.getLength();
-        float start = length / 2f + startOffset;
-        float end = start + length * fraction;
-        progress.rewind();
-        measure.getSegment(start, Math.min(end, length), progress, true);
-        if (end > length) measure.getSegment(0f, end - length, progress, gap != 0f);
-        pStroke.setColor(lit);
-        c.drawPath(progress, pStroke);
+        float firstLength = length;
+        if (upperGap > 0f && measure.nextContour()) length += measure.getLength();
+        measure.setPath(path, false);
+        float distance = capsuleDistance(fraction, onlyUpperGap ? !bottomStart : bottomStart, clockwise);
+        float position = length * distance;
+        if (position > firstLength && upperGap > 0f && measure.nextContour()) position -= firstLength;
+        if (!measure.getPosTan(position, capsulePoint, null)) {
+            pStroke.setColor(track);
+            c.drawPath(path, pStroke);
+            return;
+        }
+        // The angle only selects colors. Progress is measured along the actual
+        // visible contour, excluding the signal gap even when it is resized.
+        // At half charge put the boundary on the axis, not through the cap of the gap.
+        float stop = fraction == .5f ? .5f
+                : capsuleColorStop(capsulePoint[0] - cx, capsulePoint[1] - cy, bottomStart);
+        int first = clockwise ? lit : track, last = clockwise ? track : lit;
+        if (capsuleShader == null || stop != capsuleStop || first != capsuleFirst || last != capsuleLast) {
+            capsuleShader = new SweepGradient(0f, 0f, new int[]{first, first, last, last},
+                    new float[]{0f, stop, stop, 1f});
+            capsuleStop = stop;
+            capsuleFirst = first;
+            capsuleLast = last;
+        }
+        capsuleMatrix.setRotate(bottomStart ? 90f : -90f);
+        capsuleMatrix.postTranslate(cx, cy);
+        capsuleShader.setLocalMatrix(capsuleMatrix);
+        pStroke.setColor(Color.WHITE); // Use the alpha of each shader color only.
+        pStroke.setShader(capsuleShader);
+        try {
+            c.drawPath(path, pStroke);
+        } finally {
+            pStroke.setShader(null);
+        }
+    }
+
+    private void capsuleEnd(float edge, float top, float bottom, float cy, float side, boolean left) {
+        float first = left ? bottom : top, last = left ? top : bottom;
+        if (capsuleQuarter == null) {
+            float handle = side * capsuleCornerHandle(layout.capsuleRoundness());
+            float tip = edge + side;
+            path.cubicTo(edge + handle, first, tip, first, tip, cy);
+            path.cubicTo(tip, last, edge + handle, last, edge, last);
+        } else {
+            capsuleQuarter.append(path, edge, first, cy, side, false);
+            capsuleQuarter.append(path, edge, last, cy, side, true);
+        }
+    }
+
+    static float capsuleDistance(float fraction, boolean bottomStart, boolean clockwise) {
+        float offset = (bottomStart ? 0f : .5f) + (clockwise ? fraction : -fraction);
+        return offset - (float) Math.floor(offset);
+    }
+
+    static float capsuleColorStop(float dx, float dy, boolean bottomStart) {
+        double turns = Math.atan2(dy, dx) / (Math.PI * 2) - (bottomStart ? .25 : -.25);
+        return (float) (turns - Math.floor(turns));
     }
 
     private void drawBatteryRing(Canvas c, float cx, float cy, float radius, float fraction, int track, int lit) {
         oval.set(cx - radius, cy - radius, cx + radius, cy + radius);
         arc(c, 270f, 630f, track);
-        if (fraction > 0f) arc(c, 270f, 270f + 360f * fraction, lit);
+        if (fraction > 0f) arc(c, 270f, drain.clockwise() ? 270f + 360f * fraction : 270f - 360f * fraction, lit);
     }
 
     /** 从底边中央沿整个轮廓顺时针描边。 */
-    private void drawRoundedBattery(Canvas c, float cx, float cy, float corner, float fraction, int track, int lit) {
+    private void drawRoundedBattery(Canvas c, float cx, float cy, float corner, float fraction, int track, int lit,
+                                    boolean bottomStart, boolean topSlot) {
         float half = (width - sw) / 2f;
         float left = cx - half, right = cx + half;
         float top = cy - r, bottom = cy + r;
         float diameter = 2f * corner;
+        float gapW = topSlot ? Math.min(half * 1.6f, (2f * r + sw) * 0.4f) : 0f;
         path.rewind();
-        path.moveTo(cx, bottom);
+        path.moveTo(cx - gapW / 2f, bottom);
         path.lineTo(left + corner, bottom);
         path.arcTo(left, bottom - diameter, left + diameter, bottom, 90f, 90f, false);
         path.lineTo(left, top + corner);
@@ -272,20 +489,24 @@ final class SbGlyph {
         path.arcTo(right - diameter, top, right, top + diameter, 270f, 90f, false);
         path.lineTo(right, bottom - corner);
         path.arcTo(right - diameter, bottom - diameter, right, bottom, 0f, 90f, false);
-        path.close();
+        path.lineTo(cx + gapW / 2f, bottom);
+        if (gapW == 0f) path.close();
         pStroke.setColor(track);
         c.drawPath(path, pStroke);
-        if (fraction > 0f) {
-            pStroke.setColor(lit);
-            if (fraction >= 1f) {
-                c.drawPath(path, pStroke);
-            } else {
-                measure.setPath(path, false);
-                progress.rewind();
-                measure.getSegment(0f, measure.getLength() * fraction, progress, true);
-                c.drawPath(progress, pStroke);
-            }
+        if (fraction <= 0f || fraction >= 1f) return;
+        measure.setPath(path, false);
+        float length = measure.getLength(), litLength = length * fraction;
+        progress.rewind();
+        if (bottomStart) {
+            if (drain.clockwise()) measure.getSegment(length / 2f, Math.min(length, length / 2f + litLength), progress, true);
+            else measure.getSegment(Math.max(0f, length / 2f - litLength), length / 2f, progress, true);
+        } else {
+            float begin = gapW / 2f, end = (drain.clockwise() ? begin : length / 2f) + litLength;
+            measure.getSegment(Math.min(begin, length), Math.min(end, length), progress, true);
+            if (end > length) measure.getSegment(0f, end - length, progress, gapW != 0f);
         }
+        pStroke.setColor(lit);
+        c.drawPath(progress, pStroke);
     }
 
     private static boolean usesPrimaryWifi(Widget widget) {
@@ -293,7 +514,24 @@ final class SbGlyph {
     }
 
     private void drawWidget(Canvas c, Widget widget, float x, float y, float d, int track, boolean pair,
-                            boolean capsuleSide) {
+                            boolean capsuleSide, float scale) {
+        if (widget == Widget.NONE) return;
+        // Scale the whole glyph (including text, strokes and paired Wi-Fi) around its slot center.
+        if (scale == 1f) {
+            drawWidgetContent(c, widget, x, y, d, track, pair, capsuleSide);
+            return;
+        }
+        int saved = c.save();
+        c.scale(scale, scale, x, y);
+        try {
+            drawWidgetContent(c, widget, x, y, d, track, pair, capsuleSide);
+        } finally {
+            c.restoreToCount(saved);
+        }
+    }
+
+    private void drawWidgetContent(Canvas c, Widget widget, float x, float y, float d, int track,
+                                   boolean pair, boolean capsuleSide) {
         float size = d * (capsuleSide ? 0.52f : 0.20f);
         float primaryWifiSize = capsuleSide && pair ? size * 0.8f : size;
         float wifiStroke = capsuleSide ? 0.2f : 0.18f;
@@ -317,7 +555,7 @@ final class SbGlyph {
                 if (data.net == NET_WIFI) drawPrimaryWifi(c, x, y, primaryWifiSize, wifiStroke, track, pair);
             }
             case WIFI2 -> {
-                if (dualWifi()) wifiAt(c, x, y, size, wifiStroke, data.wifi2, track);
+                if (dualWifi()) wifiAt(c, x, y, size, wifiStroke, data.wifi2, track, false);
             }
             case TYPE -> {
                 if (!data.cellType.isEmpty()) drawWidgetType(c, x, y, d, capsuleSide);
@@ -377,13 +615,13 @@ final class SbGlyph {
 
     private void drawPrimaryWifi(Canvas c, float x, float y, float size, float stroke, int track, boolean pair) {
         if (!pair) {
-            wifiAt(c, x, y, size, stroke, data.wifiArcs, track);
+            wifiAt(c, x, y, size, stroke, data.wifiArcs, track, true);
             return;
         }
         float main = size * 0.82f, second = size * 0.46f, halfGap = size * 0.07f;
         // 每个图标宽约为半径的 √2 倍，按两者的实际宽度居中。
-        wifiAt(c, x - second * 0.7071f - halfGap, y, main, stroke, data.wifiArcs, track);
-        wifiAt(c, x + main * 0.7071f + halfGap, y, second, stroke, data.wifi2, track);
+        wifiAt(c, x - second * 0.7071f - halfGap, y, main, stroke, data.wifiArcs, track, true);
+        wifiAt(c, x + main * 0.7071f + halfGap, y, second, stroke, data.wifi2, track, false);
     }
 
     private void fillPlane(Canvas c, float x, float y, float w, float h) {
@@ -402,12 +640,12 @@ final class SbGlyph {
         pStroke.setStrokeWidth(sw);
         float s = 15f, e = 230f;
         arc(c, s, e, track);
-        if (data.level > 0) arc(c, s, s + (e - s) * Math.min(1f, data.level / 100f), litColor());
+        if (data.level > 0) { float q = (e - s) * Math.min(1f, data.level / 100f); arc(c, drain.clockwise() ? s : e - q, drain.clockwise() ? s + q : e, litColor()); }
         drawNumber(c, cx, cy - r, true);
 
         float iy = cy - D * 0.026f;
         if (data.net == NET_WIFI) {
-            wifiAt(c, cx + D * 0.152f, iy, D * 0.44f, 0.18f, data.wifiArcs, track);
+            wifiAt(c, cx + D * 0.152f, iy, D * 0.44f, 0.18f, data.wifiArcs, track, true);
         } else if (data.net == NET_CELL) {
             String t = data.cellType;
             if (!t.isEmpty()) typeAt(c, t, cx + D * 0.126f, iy, D * 0.429f, 0.92f, D * 0.5f);
@@ -415,7 +653,7 @@ final class SbGlyph {
             float w = D * 0.535f, h = D * 0.48f;
             fillPlane(c, cx + D * 0.029f - w / 2f, cy - D * 0.032f - h / 2f, w, h);
         } // Wi-Fi 与移动数据都没有连接：留空
-        if (dualWifi()) wifiAt(c, cx + D * 0.35f, cy - D * 0.33f, D * 0.15f, 0.18f, data.wifi2, track);
+        if (dualWifi()) wifiAt(c, cx + D * 0.35f, cy - D * 0.33f, D * 0.15f, 0.18f, data.wifi2, track, false);
 
         if (data.airplane) { // 飞行模式不画信号环；连着 Wi-Fi 时小飞机放在左下
             if (data.net == NET_WIFI) {
@@ -455,7 +693,7 @@ final class SbGlyph {
         oval.set(cx - r, cy - r, cx + r, cy + r);
         pStroke.setStrokeWidth(sw);
         arc(c, s, e, track);
-        if (data.level > 0) arc(c, s, s + (e - s) * Math.min(1f, data.level / 100f), litColor());
+        if (data.level > 0) { float q = (e - s) * Math.min(1f, data.level / 100f); arc(c, drain.clockwise() ? s : e - q, drain.clockwise() ? s + q : e, litColor()); }
         drawNumber(c, cx, cy - r, true);
 
         boolean two = dualWifi();
@@ -469,8 +707,8 @@ final class SbGlyph {
                 mx = cx + D * 0.108f;
                 my = cy - D * 0.108f;
             }
-            wifiAt(c, mx, my, ms, 0.2f, data.wifiArcs, track);
-            if (two) wifiAt(c, mx, my + ms / 2f + gap + ss / 2f, ss, 0.2f, data.wifi2, track);
+            wifiAt(c, mx, my, ms, 0.2f, data.wifiArcs, track, true);
+            if (two) wifiAt(c, mx, my + ms / 2f + gap + ss / 2f, ss, 0.2f, data.wifi2, track, false);
             if (data.airplane) {
                 float ps = 0.25f * D;
                 // 有副 Wi-Fi 时飞机再往左让一点，避免和副图标左端相碰
@@ -500,7 +738,10 @@ final class SbGlyph {
     }
 
     /** Wi-Fi 图标：扇形 + 两道弧，中心 (ix, iy)，size 为最外弧半径，线宽 size × wsK。 */
-    private void wifiAt(Canvas c, float ix, float iy, float size, float wsK, int arcs, int track) {
+    private void wifiAt(Canvas c, float ix, float iy, float size, float wsK, int arcs, int track, boolean primary) {
+        int active = primary && data.vpn && data.net == NET_WIFI ? vpnTint(fg) : fg;
+        // Keep the VPN indicator visible even at the lowest signal level.
+        int litArcs = active != fg ? Math.max(1, arcs) : arcs;
         float ws = size * wsK, oy = iy + size * 0.5f;
         float a1 = size * 0.34f, a2 = size * 0.66f - ws / 2f, a3c = size - ws / 2f;
         path.reset();
@@ -508,13 +749,15 @@ final class SbGlyph {
         oval.set(ix - a1, oy - a1, ix + a1, oy + a1);
         path.arcTo(oval, 225f, 90f);
         path.close();
-        pFill.setColor(arcs >= 1 ? fg : track);
+        pFill.setColor(litArcs >= 1 ? active : track);
         c.drawPath(path, pFill);
+        if (active != fg && (active >>> 24) != 0 && size > 0f && !c.quickReject(
+                ix - size, iy - size, ix + size, iy + size)) vpnPainted = true;
         pStroke.setStrokeWidth(ws);
         oval.set(ix - a2, oy - a2, ix + a2, oy + a2);
-        arc(c, 225f, 315f, arcs >= 2 ? fg : track);
+        arc(c, 225f, 315f, litArcs >= 2 ? active : track);
         oval.set(ix - a3c, oy - a3c, ix + a3c, oy + a3c);
-        arc(c, 225f, 315f, arcs >= 3 ? fg : track);
+        arc(c, 225f, 315f, litArcs >= 3 ? active : track);
         pStroke.setStrokeWidth(sw);
     }
 
@@ -525,8 +768,13 @@ final class SbGlyph {
         float w = pType.measureText(t);
         if (w > maxW && w > 0) pType.setTextSize(size * maxW / w);
         pType.getTextBounds(t, 0, t.length(), bounds);
-        pType.setColor(fg);
+        int active = data.vpn && data.net == NET_CELL ? vpnTint(fg) : fg;
+        pType.setColor(active);
         c.drawText(t, x, y + bounds.height() / 2f, pType);
+        float baseline = y + bounds.height() / 2f;
+        float halfWidth = pType.measureText(t) / 2f;
+        if (active != fg && (active >>> 24) != 0 && !bounds.isEmpty() && !c.quickReject(
+                x - halfWidth, baseline + bounds.top, x + halfWidth, baseline + bounds.bottom)) vpnPainted = true;
         pType.setTextScaleX(1f);
     }
 
@@ -607,7 +855,7 @@ final class SbGlyph {
         float s = 90f + gb, e = 450f - gb;
         oval.set(cx - r, cy - r, cx + r, cy + r);
         pStroke.setStrokeWidth(sw);
-        gapArc(c, s, e, 270f, arcGap(), data.level <= 0 ? 0f : Math.min(1f, data.level / 100f), track, lit);
+        gapArc(c, s, e, 270f, arcGap(), data.level <= 0 ? 0f : Math.min(1f, data.level / 100f), track, lit, drain.clockwise());
 
         drawNumber(c, cx, cy - r, true);
 
@@ -674,19 +922,21 @@ final class SbGlyph {
      * 在 [s, e] 上画圆环，并在 mid ± half 处断开（两端都是圆头）。电量按可见长度换算，
      * 点亮部分从 s 起，越过缺口后接着在另一段继续。
      */
-    private void gapArc(Canvas c, float s, float e, float mid, float half, float frac, int track, int lit) {
+    private void gapArc(Canvas c, float s, float e, float mid, float half, float frac, int track, int lit, boolean clockwise) {
         boolean gap = half > 0f && mid - half > s && mid + half < e;
         float vis = gap ? (e - s) - 2f * half : e - s;
-        float p = s + vis * frac;
-        if (gap && p > mid - half) p += 2f * half;
+        float p = clockwise ? s + vis * frac : e - vis * frac;
+        if (gap && clockwise && p > mid - half) p += 2f * half;
+        if (gap && !clockwise && p < mid + half) p -= 2f * half;
         if (gap) {
-            arc(c, s, mid - half, track);
-            if (frac > 0f) arc(c, s, Math.min(mid - half, p), lit);
-            arc(c, mid + half, e, track);
-            if (frac > 0f) arc(c, mid + half, Math.min(e, p), lit);
+            arc(c, s, mid - half, track); arc(c, mid + half, e, track);
+            if (frac > 0f) {
+                if (clockwise) { arc(c, s, Math.min(mid - half, p), lit); arc(c, mid + half, Math.min(e, p), lit); }
+                else { arc(c, Math.max(mid + half, p), e, lit); arc(c, Math.max(s, p), mid - half, lit); }
+            }
         } else {
             arc(c, s, e, track);
-            if (frac > 0f) arc(c, s, Math.min(e, p), lit);
+            if (frac > 0f) arc(c, clockwise ? s : Math.max(s, p), clockwise ? Math.min(e, p) : e, lit);
         }
     }
 
@@ -702,7 +952,12 @@ final class SbGlyph {
         float w100 = pType.measureText(t);
         pType.setTextSize(Math.min(ri * 0.95f, 100f * ri * 1.55f / Math.max(1f, w100)));
         pType.getTextBounds(t, 0, t.length(), bounds);
-        pType.setColor(fg);
+        int active = data.vpn && data.net == NET_CELL ? vpnTint(fg) : fg;
+        pType.setColor(active);
         c.drawText(t, cx, cy + bounds.height() / 2f, pType);
+        float baseline = cy + bounds.height() / 2f;
+        float halfWidth = pType.measureText(t) / 2f;
+        if (active != fg && (active >>> 24) != 0 && !bounds.isEmpty() && !c.quickReject(
+                cx - halfWidth, baseline + bounds.top, cx + halfWidth, baseline + bounds.bottom)) vpnPainted = true;
     }
 }

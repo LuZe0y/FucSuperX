@@ -21,7 +21,8 @@ import io.github.libxposed.api.XposedModule;
 
 /**
  * 系统液态玻璃调节：作用于 SystemUI / 插件主进程内除原子岛以外的全部材质
- * （控制中心、通知中心、通知、锁屏通知等）。原子岛跑在 :island 独立进程，不安装本 Hook。
+ * （控制中心、通知中心、通知、锁屏通知等），并可选作用于智慧桌面与连接中心的原生材质。
+ * 原子岛跑在 :island 独立进程，不安装本 Hook。
  *
  * 1. BlurMaterial.resolveGlassEffectBlurGeometryByStyle(geometry, style)：液态玻璃预设 401~434
  *    解析后按倍数缩放模糊 / 饱和 / 染色层 / 折射 / 边缘高光。每个几何对象记住「原值」和「上次写出值」：
@@ -50,6 +51,7 @@ import io.github.libxposed.api.XposedModule;
  *   sysglass_zero_tint   样式 0 染色层不透明度          sysglass_zero_blur 样式 0 模糊半径
  *   sysglass_bg_blur     下拉通知 / 控制中心背后的全屏背景模糊（VivoDynamicBlurBg.setBlurRadius，0~1 比例，结果上限 1）
  *   sysglass_bg_no_scale 1=关闭下拉背景缩放（锁定 1.0，消除四周镜像收缩，默认），0=系统原样（独立于 sysglass 总开关）
+ *   sysglass_apps        1=对智慧桌面和连接中心应用的原生材质应用上述倍数（默认关闭）
  */
 final class SystemGlass {
     static final String PROP_BG_NO_SCALE = "persist.land.sysglass_bg_no_scale";
@@ -95,6 +97,7 @@ final class SystemGlass {
     }
 
     private final XposedModule module;
+    private final boolean appGlassHost;
     private volatile boolean on = true;
     private volatile float tint = 1, blur = 1, sat = 1, alpha = 1, refr = 1, refrR = 1, light = 1, lightW = 1;
     private volatile float zTint = 1, zBlur = 1;
@@ -129,14 +132,17 @@ final class SystemGlass {
         Log.i(TAG, "system glass bg scale live reapply x" + n + " (noScale=" + bgNoScale + ")");
     };
 
-    SystemGlass(XposedModule module) {
+    SystemGlass(XposedModule module, boolean appGlassHost) {
         this.module = module;
+        this.appGlassHost = appGlassHost;
     }
 
     /** SystemUI 及插件的非原子岛进程。 */
     static boolean wants(String process) {
         if (process == null || process.endsWith(":island")) return false;
-        return process.startsWith("com.android.systemui") || process.startsWith("com.vivo.systemuiplugin");
+        return process.startsWith("com.android.systemui") || process.startsWith("com.vivo.systemuiplugin")
+                || "com.vivo.hiboard".equals(process)
+                || "com.vivo.connbase.connectcenter".equals(process);
     }
 
     /** 按当前系统玻璃背景模糊倍数换算 VivoDynamicBlurBg.setBlurRadius 的实际有效值。 */
@@ -679,7 +685,8 @@ final class SystemGlass {
     }
 
     private void load() {
-        on = !"0".equals(Conf.get("persist.land.sysglass", "1").trim());
+        on = !"0".equals(Conf.get("persist.land.sysglass", "1").trim())
+                && (!appGlassHost || !"0".equals(Conf.get("persist.land.sysglass_apps", "0").trim()));
         exclOther = !"0".equals(Conf.get("persist.land.sysglass_excl_other", "1").trim());
         tint = num("sysglass_tint", 3f);
         blur = num("sysglass_blur", 3f);

@@ -53,6 +53,7 @@ final class I18nSub {
         put(m, "两圈内环分别显示双卡信号", "Two inner rings show dual-SIM signals");
         put(m, "双卡信号分列圆环左右", "Dual-SIM signals placed on both sides");
         put(m, "左右排布图标，底边可放信号点", "Icons side by side, with optional signal dots at bottom");
+        put(m, "左右排布图标，上下边可独立放置图标或信号点", "Icons side by side, with independent icons or signal dots at the top and bottom");
         put(m, "选择外形并指定上、中、下槽位图标", "Pick a shape and assign top, middle, and bottom slots");
 
         put(m, "外形", "Shape");
@@ -60,6 +61,10 @@ final class I18nSub {
         put(m, "正方形", "Square");
         put(m, "环外信号", "Outside");
 
+        put(m, "R 角圆润度", "Corner roundness");
+        put(m, "0% 保留旧轮廓，数值越大两端越圆", "0% keeps the previous shape; increase for rounder ends");
+        put(m, "槽位图标", "Slot icons");
+        put(m, "槽位大小", "Slot size");
         put(m, "上方图标", "Top icon");
         put(m, "中间图标", "Middle icon");
         put(m, "下方图标", "Bottom icon");
@@ -85,10 +90,20 @@ final class I18nSub {
         put(m, "信号粗细", "Signal thickness");
         put(m, "按电量着色", "Battery status colors");
         put(m, "充电绿、省电黄、20% 以下红", "Green charging, yellow power save, red under 20%");
+        put(m, "电量衰减方向", "Battery drain direction");
+        put(m, "圆环从顶部起算，顺时针向右、逆时针向左；胶囊与正方形按上、下起点",
+                "Rings start at the top, clockwise to the right or counter-clockwise to the left; capsule and square use the top or bottom start");
+        put(m, "上·顺时针", "Top · CW");
+        put(m, "下·顺时针", "Bottom · CW");
+        put(m, "上·逆时针", "Top · CCW");
+        put(m, "下·逆时针", "Bottom · CCW");
 
         // 显示与对齐
         put(m, "显示与对齐", "Display & Alignment");
         put(m, "双 Wi-Fi 图标", "Dual Wi-Fi icon");
+        put(m, "合并 VPN 显示", "Merge VPN indicator");
+        put(m, "VPN 连接时将主 Wi-Fi 或移动数据图标标蓝；没有可着色图标时保留系统 VPN 图标",
+                "Tint the primary Wi-Fi or mobile data icon blue while a VPN is connected. Keep the system VPN icon when neither can be tinted.");
         put(m, "双 WLAN 连接时显示副 Wi-Fi", "Show secondary Wi-Fi when Dual WLAN is active");
         put(m, "应用于锁屏状态栏", "Apply to lock screen");
         put(m, "同步当前图标样式到锁屏", "Sync current icon style to the lock screen");
@@ -122,6 +137,29 @@ final class I18nSub {
         put(m, "浅色", "Light");
         put(m, "底色浓度", "Tint strength");
         put(m, "整体不透明度", "Overall opacity");
+        put(m, "桌面", "Desktop");
+        put(m, "Dock 栏", "Dock bar");
+        put(m, "调节 Dock 栏的浓度、不透明度与模糊强度，仍由系统绘制", "Adjust Dock tint, opacity, and blur strength; the system still draws it");
+        put(m, "展开 Dock 栏设置", "Expand Dock bar settings");
+        put(m, "显示 Dock 栏的材质参数", "Show Dock bar material settings");
+        put(m, "按倍数调节 Dock 的浓度、不透明度与模糊强度，仍由系统绘制", "Scale Dock tint, opacity and blur strength; the system still draws it");
+        put(m, "浓度", "Tint");
+        put(m, "遮罩与底色的透明度倍数", "Multiplier for mask and plate alpha");
+        put(m, "材质 alpha 倍数", "Material alpha multiplier");
+        put(m, "模糊强度", "Blur strength");
+        put(m, "1.00 为系统原值，只往下降", "1.00 is the system value; only lower values apply");
+        put(m, "桌面小组件", "Desktop widgets");
+        put(m, "调节小组件背景板的不透明度，仍由系统绘制", "Adjust widget plate opacity; the system still draws it");
+        put(m, "展开小组件设置", "Expand widget settings");
+        put(m, "显示小组件背景板参数", "Show widget plate settings");
+        put(m, "背景不透明度", "Plate opacity");
+        put(m, "深色背景文字（原白字）", "Text on dark backgrounds (originally white)");
+        put(m, "浅色背景文字（原黑字）", "Text on light backgrounds (originally black)");
+        put(m, "跟随系统", "System default");
+        put(m, "输入六位 HEX 色值，例如 #FFAA00；留空则跟随系统。", "Enter a six-digit HEX color, such as #FFAA00, or leave blank to follow the system.");
+        put(m, "请输入有效的六位 HEX 色值", "Enter a valid six-digit HEX color");
+        put(m, "保存", "Save");
+        put(m, "0.00 完全隐藏背景板，1.00 为原值", "0.00 hides the plate, 1.00 is the system value");
         put(m, "模糊与饱和度", "Blur & Saturation");
         put(m, "模糊半径", "Blur radius");
         put(m, "饱和度", "Saturation");

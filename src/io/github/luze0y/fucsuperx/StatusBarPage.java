@@ -27,7 +27,8 @@ final class StatusBarPage extends LinearLayout {
     private static final SbGlyph.Form[] FORMS = SbGlyph.Form.values();
     private static final String[] WIDGETS = {"NONE", "LEVEL", "LEVEL_BOLT", "AUTO_NET", "WIFI", "WIFI2", "TYPE",
             "SIGNAL", "SIGNAL2", "PLANE", "BOLT"};
-    private static final SbGlyph.Data[] SAMPLES = createSamples();
+    private static final String[] DRAINS = {"DOWN", "UP", "CW", "CCW"};
+    private final SbGlyph.Data[] samples = createSamples();
 
     private final SettingsActivity ui;
     private final int titleColor, secondaryColor, accent, surface;
@@ -35,10 +36,13 @@ final class StatusBarPage extends LinearLayout {
     private final Card signalStackControls, signalTypeControls;
     private final LinearLayout controls;
     private Card customControls, signalControls, centerControls, speedStyleControls, readoutSize, glassControls;
+    private Options drains;
     private Options styles, forms, scenes;
     private Preview preview;
     private TextView styleDescription;
     private TextView topWidgetTitle, middleWidgetTitle;
+    private Card capsuleCornerControls, topWidgetSize, middleWidgetSize, bottomWidgetSize;
+    private Card capsuleUpperControls, capsuleUpperSize;
     private int scene;
     private boolean showDualWifi;
 
@@ -138,25 +142,58 @@ final class StatusBarPage extends LinearLayout {
             if (i != forms.selected) save("_form", FORMS[i].name());
         });
         formBox.addView(forms, rowSpacing());
+        capsuleCornerControls = customControls.group();
+        capsuleCornerControls.slider(I18n.t("R 角圆润度"), I18n.t("0% 保留旧轮廓，数值越大两端越圆"),
+                SbGlyph.CAPSULE_ROUNDNESS, Integer.toString(SbGlyph.CAPSULE_ROUNDNESS_DEFAULT),
+                0f, SbGlyph.CAPSULE_ROUNDNESS_MAX, 5f, false, 0, "%");
+        customControls.subhead(I18n.t("槽位图标"));
         topWidgetTitle = customControls.choice(I18n.t("上方图标"), null, key("_zone_top"), "LEVEL", WIDGETS, widgetNames);
+        topWidgetSize = addWidgetSize("_zone_top");
         middleWidgetTitle = customControls.choice(I18n.t("中间图标"), null, key("_zone_mid"), "WIFI", WIDGETS, widgetNames);
+        middleWidgetSize = addWidgetSize("_zone_mid");
+        capsuleUpperControls = customControls.group();
+        capsuleUpperControls.choice(I18n.t("上方图标"), null, key("_zone_upper"), "NONE", WIDGETS, widgetNames);
+        capsuleUpperSize = addWidgetSize(capsuleUpperControls, "_zone_upper");
         customControls.choice(I18n.t("下方图标"), null, key("_zone_bot"), "SIGNAL", WIDGETS, widgetNames);
+        bottomWidgetSize = addWidgetSize("_zone_bot");
+    }
+
+    private Card addWidgetSize(String slot) {
+        return addWidgetSize(customControls, slot);
+    }
+
+    private Card addWidgetSize(Card parent, String slot) {
+        Card group = parent.group();
+        group.slider(I18n.t("槽位大小"), null, key(slot + "_size"),
+                Integer.toString(SbGlyph.SLOT_SIZE_DEFAULT), SbGlyph.SLOT_SIZE_MIN, SbGlyph.SLOT_SIZE_MAX,
+                5f, false, 0, "%");
+        return group;
     }
 
     private void buildAppearance() {
         ui.heading(controls, I18n.t("外观与大小"), true);
         Card sizing = ui.card(controls);
-        sizing.slider(I18n.t("图标大小"), "dp", key("_ring"), "32", 16f, 35f, 1f, false, 0);
+        sizing.slider(I18n.t("图标大小"), "dp", key("_ring"), "32", 10f, 35f, 1f, false, 0);
         sizing.slider(I18n.t("电量环粗细"), I18n.t("倍数"), key("_ring_w"), "1", 0.5f, 1.6f, 0.05f, false, 2);
         signalControls = sizing.group();
         signalControls.slider(I18n.t("信号粗细"), I18n.t("倍数"), key("_dot_w"), "1", 0.5f, 1.6f, 0.05f, false, 2);
         sizing.toggle(I18n.t("按电量着色"), I18n.t("充电绿、省电黄、20% 以下红"), key("_color"), "0");
+
+        String[] drainLabels = {I18n.t("上·顺时针"), I18n.t("下·顺时针"), I18n.t("上·逆时针"), I18n.t("下·逆时针")};
+        drains = new Options(drainLabels, drainLabels.length, false, i -> {
+            if (!DRAINS[i].equals(currentDrain())) save("_drain", DRAINS[i]);
+        });
+        LinearLayout drainBox = sizing.block(I18n.t("电量衰减方向"),
+                I18n.t("圆环从顶部起算，顺时针向右、逆时针向左；胶囊与正方形按上、下起点"), null);
+        drainBox.addView(drains, rowSpacing());
     }
 
     private void buildAlignment() {
         ui.heading(controls, I18n.t("显示与对齐"), true);
         Card align = ui.card(controls);
         align.toggle(I18n.t("双 Wi-Fi 图标"), I18n.t("双 WLAN 连接时显示副 Wi-Fi"), key("_dual_wifi"), "1");
+        align.toggle(I18n.t("合并 VPN 显示"), I18n.t("VPN 连接时将主 Wi-Fi 或移动数据图标标蓝；没有可着色图标时保留系统 VPN 图标"),
+                key("_merge_vpn"), "0");
         align.toggle(I18n.t("应用于锁屏状态栏"), I18n.t("同步当前图标样式到锁屏"), key("_keyguard"), "0");
         align.toggle(I18n.t("锚定中轴"), I18n.t("与左右原生图标垂直居中对齐"), key("_center"), "0");
         centerControls = align.group();
@@ -241,26 +278,36 @@ final class StatusBarPage extends LinearLayout {
         scenes.select(scene);
         forms.select(layout.form().ordinal());
         boolean capsule = layout.form() == SbGlyph.Form.CAPSULE;
+        capsuleCornerControls.setVisibility(capsule ? VISIBLE : GONE);
+        capsuleUpperControls.setVisibility(capsule ? VISIBLE : GONE);
+        capsuleUpperSize.setVisibility(layout.capsuleUpper() == SbGlyph.Widget.NONE ? GONE : VISIBLE);
         topWidgetTitle.setText(capsule ? I18n.t("右侧图标") : I18n.t("上方图标"));
         middleWidgetTitle.setText(capsule ? I18n.t("左侧图标") : I18n.t("中间图标"));
+        topWidgetSize.setVisibility(layout.top() == SbGlyph.Widget.NONE ? GONE : VISIBLE);
+        middleWidgetSize.setVisibility(layout.middle() == SbGlyph.Widget.NONE ? GONE : VISIBLE);
+        bottomWidgetSize.setVisibility(layout.bottom() == SbGlyph.Widget.NONE ? GONE : VISIBLE);
         styleDescription.setText(switch (style) {
             case 2 -> I18n.t("两圈内环分别显示双卡信号");
             case 3 -> I18n.t("双卡信号分列圆环左右");
-            case 4 -> capsule ? I18n.t("左右排布图标，底边可放信号点") : I18n.t("选择外形并指定上、中、下槽位图标");
+            case 4 -> capsule ? I18n.t("左右排布图标，上下边可独立放置图标或信号点") : I18n.t("选择外形并指定上、中、下槽位图标");
             default -> I18n.t("外圈显示电量，下方显示双卡信号");
         });
 
-        preview.update(style, layout, SAMPLES[scene],
-                number("_ring", 32f, 16f, 35f), number("_ring_w", 1f, .5f, 1.6f),
+        boolean vpnPreview = flag("_merge_vpn", false);
+        samples[0].vpn = samples[1].vpn = vpnPreview;
+        SbGlyph.Drain drain = SbGlyph.Drain.read(Prop.get(key("_drain"), "AUTO"));
+        drains.select(indexOf(DRAINS, currentDrain()));
+        preview.update(style, layout, samples[scene],
+                number("_ring", 32f, 10f, 35f), number("_ring_w", 1f, .5f, 1.6f),
                 number("_dot_w", 1f, .5f, 1.6f), flag("_color", false),
-                clock, customSpeed, temp, number("_text", 1f, .6f, 1.4f));
+                clock, customSpeed, temp, number("_text", 1f, .6f, 1.4f), drain);
         int styleCount = styles.thumbnails.length;
         for (int i = 0; i < styleCount - 1; i++) {
-            styles.thumbnails[i].showGlyph(i + 1, null, SAMPLES[0]);
+            styles.thumbnails[i].showGlyph(i + 1, null, samples[0], drain);
         }
-        styles.thumbnails[styleCount - 1].showGlyph(4, layout, SAMPLES[scene]);
+        styles.thumbnails[styleCount - 1].showGlyph(4, layout, samples[scene], drain);
         for (int i = 0; i < FORMS.length; i++) {
-            forms.thumbnails[i].showGlyph(4, layout.withForm(FORMS[i]), SAMPLES[scene]);
+            forms.thumbnails[i].showGlyph(4, layout.withForm(FORMS[i]), samples[scene], drain);
         }
     }
 
@@ -381,6 +428,16 @@ final class StatusBarPage extends LinearLayout {
         return SbGlyph.number(Prop.get(key(suffix), String.valueOf(fallback)), fallback, min, max);
     }
 
+    private static String currentDrain() {
+        SbGlyph.Drain d = SbGlyph.Drain.read(Prop.get(key("_drain"), "AUTO"));
+        return d == SbGlyph.Drain.AUTO ? DRAINS[1] : d.name();
+    }
+
+    private static int indexOf(String[] values, String value) {
+        for (int i = 0; i < values.length; i++) if (values[i].equals(value)) return i;
+        return 0;
+    }
+
     private void save(String suffix, String value) {
         if (!ui.setSetting(key(suffix), value)) ui.toast(I18n.t(SettingsActivity.WRITE_FAIL));
     }
@@ -496,6 +553,7 @@ final class StatusBarPage extends LinearLayout {
         private SbGlyph.Layout layout;
         private float ringDp, ringScale, dotScale, textScale, gap;
         private boolean colorful, clock, speed, temp;
+        private SbGlyph.Drain drain = SbGlyph.Drain.AUTO;
         private int style, color = titleColor;
 
         Preview(boolean full) {
@@ -506,11 +564,20 @@ final class StatusBarPage extends LinearLayout {
         }
 
         void showGlyph(int style, SbGlyph.Layout layout, SbGlyph.Data sample) {
-            update(style, layout, sample, 22f, 1f, 1f, false, false, false, false, 1f);
+            showGlyph(style, layout, sample, SbGlyph.Drain.AUTO);
+        }
+
+        void showGlyph(int style, SbGlyph.Layout layout, SbGlyph.Data sample, SbGlyph.Drain drain) {
+            update(style, layout, sample, 22f, 1f, 1f, false, false, false, false, 1f, drain);
         }
 
         void update(int style, SbGlyph.Layout layout, SbGlyph.Data sample, float ringDp, float ringScale, float dotScale,
                     boolean colorful, boolean clock, boolean speed, boolean temp, float textScale) {
+            update(style, layout, sample, ringDp, ringScale, dotScale, colorful, clock, speed, temp, textScale, SbGlyph.Drain.AUTO);
+        }
+
+        void update(int style, SbGlyph.Layout layout, SbGlyph.Data sample, float ringDp, float ringScale, float dotScale,
+                    boolean colorful, boolean clock, boolean speed, boolean temp, float textScale, SbGlyph.Drain drain) {
             this.style = style;
             this.layout = layout;
             this.sample = sample;
@@ -522,6 +589,7 @@ final class StatusBarPage extends LinearLayout {
             this.speed = speed;
             this.temp = temp;
             this.textScale = textScale;
+            this.drain = drain == null ? SbGlyph.Drain.AUTO : drain;
             configure();
         }
 
@@ -533,7 +601,7 @@ final class StatusBarPage extends LinearLayout {
         private void configure() {
             if (sample == null || (style == 4 && layout == null) || getWidth() <= 0 || getHeight() <= 0) return;
             float height = Math.min(getHeight(), dp(full ? 52 : 31));
-            glyph.configure(height, dp(ringDp * (full ? 1.3f : 1f)), ringScale, dotScale, style, layout, showDualWifi);
+            glyph.configure(height, dp(ringDp * (full ? 1.3f : 1f)), ringScale, dotScale, style, layout, showDualWifi, drain);
             if (full) readouts.configure(height, textScale, clock, speed, temp);
             float textWidth = full ? readouts.width() : 0f;
             gap = textWidth > 0f ? height * .06f : 0f;

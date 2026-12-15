@@ -32,6 +32,7 @@ public class ModuleEntry extends XposedModule {
     private static final String SYSUI = "com.android.systemui";
     private static final String PLUGIN_APK = "SystemUIPlugin";
     private static final String PLUGIN_PKG = "com.vivo.systemuiplugin";
+    private static final String LAUNCHER = LauncherDock.PKG;
 
     private String processName = "";
     private volatile boolean systemServer;
@@ -66,7 +67,9 @@ public class ModuleEntry extends XposedModule {
         IslandNoticeConfig.init();
         if (SystemGlass.wants(processName)) {
             try {
-                (systemGlass = new SystemGlass(this)).install();
+                boolean appGlassHost = "com.vivo.hiboard".equals(processName)
+                        || "com.vivo.connbase.connectcenter".equals(processName);
+                (systemGlass = new SystemGlass(this, appGlassHost)).install();
             } catch (Throwable t) {
                 error("system glass install failed", t);
             }
@@ -164,6 +167,31 @@ public class ModuleEntry extends XposedModule {
                 new UpdaterHook(this).install(param.getClassLoader(), param.getApplicationInfo(), processName);
             } catch (Throwable t) {
                 error("updater hook install failed", t);
+            }
+        }
+        if (LAUNCHER.equals(pkg) && LAUNCHER.equals(processName) && param.isFirstPackage()) {
+            try {
+                new LauncherDock(this).install(param.getClassLoader());
+            } catch (Throwable t) {
+                error("launcher dock install failed", t);
+            }
+            try {
+                new LauncherWidget(this).install(param.getClassLoader());
+            } catch (Throwable t) {
+                error("launcher widget install failed", t);
+            }
+            try {
+                HiboardGlass.installLauncher(this, param.getClassLoader());
+            } catch (Throwable t) {
+                error("hiboard scene glass install failed", t);
+            }
+        }
+        if ("com.vivo.hiboard".equals(pkg) && "com.vivo.hiboard".equals(processName)
+                && param.isFirstPackage()) {
+            try {
+                HiboardGlass.installHiboard(this);
+            } catch (Throwable t) {
+                error("hiboard surface glass install failed", t);
             }
         }
         if (SettingsHook.PKG.equals(pkg) && param.isFirstPackage()) {

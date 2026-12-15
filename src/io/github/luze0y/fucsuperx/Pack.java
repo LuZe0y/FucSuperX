@@ -45,7 +45,8 @@ final class Pack {
                     {"sysglass_sat", "1"}, {"sysglass_alpha", "1"}, {"sysglass_zero_tint", "1"},
                     {"sysglass_zero_blur", "1"}, {"sysglass_bg_blur", "1"}, {"sysglass_refr", "1"},
                     {"sysglass_refr_r", "1"}, {"sysglass_light", "1"}, {"sysglass_light_w", "1"},
-                    {"sysglass_panel_fps", PanelBlurFps.SYSTEM},
+                    {"sysglass_panel_fps", PanelBlurFps.SYSTEM}, {"sysglass_apps", "0"},
+                    {"hiboard_blur_percent", "100"},
             },
             {
                     {"nc_bigclock", "1"}, {"nc_clock_scale", "2"}, {"nc_clock_offset", "42"},
@@ -72,6 +73,12 @@ final class Pack {
                     {"sb_capsule_keyguard", "0"},
                     {"sb_capsule_dual_wifi", "1"},
                     {"sb_capsule_speed_style", "custom"},
+                    {"sb_capsule_drain", "AUTO"},
+                    // Append only: existing shared codes reference the keys by index.
+                    {"sb_capsule_zone_top_size", "100"}, {"sb_capsule_zone_mid_size", "100"},
+                    {"sb_capsule_zone_bot_size", "100"},
+                    {"sb_capsule_corner_roundness", "60"},
+                    {"sb_capsule_zone_upper", "NONE"}, {"sb_capsule_zone_upper_size", "100"},
             },
     };
 
