@@ -83,6 +83,10 @@ docs/       架构说明
 
 架构说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
+## 贡献者
+
+- [lhsjwz](https://github.com/lhsjwz)（[酷安主页](https://www.coolapk.com/u/21483657)）：状态栏自定义增强、桌面 Dock 与小组件、负一屏与应用液态玻璃等二改功能
+
 ## 致谢
 
 - [LSPosed](https://github.com/LSPosed/LSPosed)

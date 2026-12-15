@@ -1,13 +1,13 @@
-# FucSuperX 架构说明（v4.2.1）
+# FucSuperX 架构说明（v4.3.0）
 
-包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（36 个 Java 文件）。
+包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（41 个 Java 文件）。
 
 ## 1. 总览：进程、作用域与入口分发
 
 ```mermaid
 flowchart LR
     subgraph APK["FucSuperX.apk"]
-        ME["ModuleEntry<br/>(291 行纯路由入口)"]
+        ME["ModuleEntry<br/>(约 320 行纯路由入口)"]
         CF["Conf / Pack / I18n"]
         UI["SettingsActivity + 子页面<br/>IslandPage / StatusBarPage<br/>IslandAppPickerPage 子类"]
         XP["XposedProvider<br/>(libxposed-service)"]
@@ -31,6 +31,12 @@ flowchart LR
     subgraph P4["com.bbk.updater"]
         UPD["UpdaterHook（DexKit 屏蔽更新检查）"]
     end
+    subgraph P5["com.bbk.launcher2"]
+        LCH["LauncherDock / LauncherWidget<br/>LauncherWidgetText / HiboardGlass"]
+    end
+    subgraph P6["com.vivo.hiboard / com.vivo.connbase.connectcenter"]
+        AG["SystemGlass（appGlassHost）<br/>HiboardGlass"]
+    end
 
     META --> LSP
     LSP -- "java_init.list 加载" --> ME
@@ -39,6 +45,8 @@ flowchart LR
     ME -- "onPackageLoaded / onPackageReady" --> PLG
     ME -- "onPackageReady" --> SET
     ME -- "onPackageReady" --> UPD
+    ME -- "onPackageReady" --> LCH
+    ME -- "onModuleLoaded / onPackageReady" --> AG
     SET -- "launchIntent" --> UI
     XP -- "Binder" --> UI
     UI -- "getRemotePreferences 写" --> LSP
@@ -46,9 +54,9 @@ flowchart LR
     CF --> ME
 ```
 
-`ModuleEntry` 保持约 291 行纯路由逻辑，零 `android.view` / `android.widget` / `android.graphics` import，确保加载到 `system_server` 时绝对隔离，不触碰任何 UI 或图形类。
+`ModuleEntry` 保持约 320 行纯路由逻辑，零 `android.view` / `android.widget` / `android.graphics` import，确保加载到 `system_server` 时绝对隔离，不触碰任何 UI 或图形类。
 
-`xposed/scope.list` 声明 5 个作用域：
+`xposed/scope.list` 声明 8 个作用域：
 
 | 作用域 | 运行进程 | 挂载模块 | 说明 |
 | --- | --- | --- | --- |
@@ -57,6 +65,9 @@ flowchart LR
 | `com.vivo.systemuiplugin` | `com.vivo.systemuiplugin` / `:island` | 主进程：`SystemGlass`、`IslandWhitelist.installSettings`；`:island` 进程：`IslandGlass`、`IslandLeftShift`、`IslandWhitelist.installPlugin`、`IslandNoticeRenderer` | 原子岛与通知管理设置页所在插件 |
 | `com.android.settings` | `com.android.settings` | `SettingsHook` | 在系统「设置」首页顶部插入 FucSuperX 入口 |
 | `com.bbk.updater` | `com.bbk.updater` | `UpdaterHook` | 可选；屏蔽系统自动/手动更新检查与红点 |
+| `com.bbk.launcher2` | `com.bbk.launcher2` 主进程 | `LauncherDock`、`LauncherWidget`（含 `LauncherWidgetText`）、`HiboardGlass.installLauncher` | Dock 材质、小组件背景与文字颜色、负一屏滑动过渡模糊 |
+| `com.vivo.hiboard` | `com.vivo.hiboard` 主进程 | `SystemGlass`（`appGlassHost`）、`HiboardGlass.installHiboard` | 负一屏应用材质与背景模糊层 |
+| `com.vivo.connbase.connectcenter` | `com.vivo.connbase.connectcenter` 主进程 | `SystemGlass`（`appGlassHost`） | 连接中心原生玻璃材质 |
 
 ## 2. 配置通路、抄作业与设置界面
 
@@ -71,7 +82,7 @@ flowchart TB
 ```
 
 - **`Conf`**：各作用域进程统一通过 `Conf.get` 读取配置、通过 `Conf.subscribe` 订阅变更；对批量改键（如导入参数包）按分组做 120ms 节流合并。
-- **`Pack`**：明文增量分享码，以 `咕嘎` 开头，仅写出偏离默认值的参数（`i` 原子岛、`s` 系统液态玻璃、`n` 通知中心、`b` 状态栏 + 1-based 序号）。`KEYS` 顺序即协议编号，新增项只能追加在分组末尾；原子岛分组保留 `i1~i5` 空键墓碑槽位兼容旧分享码，有效键为 `i6~i17`，分组触发键 `TRIGGER[0] = "island_glass_transparency"`。
+- **`Pack`**：明文增量分享码，以 `咕嘎` 开头，仅写出偏离默认值的参数（`i` 原子岛、`s` 系统液态玻璃、`n` 通知中心、`b` 状态栏 + 1-based 序号）。`KEYS` 顺序即协议编号，新增项只能追加在分组末尾（v4.3.0 追加 `s14~s15` 与 `b28~b34`）；原子岛分组保留 `i1~i5` 空键墓碑槽位兼容旧分享码，有效键为 `i6~i17`，分组触发键 `TRIGGER[0] = "island_glass_transparency"`。Dock、小组件及文字颜色仅存本地偏好，不进入分享码。
 - **界面与多语言**：
   - `SettingsActivity`：纯代码构建的 OriginOS 7 风格配置界面（含自定义 `Card` / `PressRow` / `Switch`、安全区 `GlassDialog`、内置检查更新与「抄作业」导入导出）。
   - 独立子页面与基类：
@@ -119,7 +130,8 @@ flowchart TB
 
 ### 4.1 系统液态玻璃（`SystemGlass` / `PanelBlurFps` / `PanelDarkGlass`）
 
-- **`SystemGlass`**：作用于 `SystemUI` 与插件主进程（排除 `:island` 进程、音量面板、`SbCapsule` 自管背景及可选排除非通知栏/控制中心/锁屏弹窗）。拦截 `BlurMaterial.resolveGlassEffectBlurGeometryByStyle` 与 `VivoViewImpl.setMaterialCustomized` 缩放预设 `401~434` 及样式 `0` 参数，并缓存原始调用以实现无重启即时重放。在 `SystemUI` 侧额外 Hook `VivoDynamicBlurBg` 控制全屏背景模糊（`sysglass_bg_blur`）与锁定背景缩放 `1.0`（`sysglass_bg_no_scale`，默认开启，消除 `0.92x` 镜像收缩）。
+- **`SystemGlass`**：作用于 `SystemUI` 与插件主进程（排除 `:island` 进程、音量面板、`SbCapsule` 自管背景及可选排除非通知栏/控制中心/锁屏弹窗）。拦截 `BlurMaterial.resolveGlassEffectBlurGeometryByStyle` 与 `VivoViewImpl.setMaterialCustomized` 缩放预设 `401~434` 及样式 `0` 参数，并缓存原始调用以实现无重启即时重放。在 `SystemUI` 侧额外 Hook `VivoDynamicBlurBg` 控制全屏背景模糊（`sysglass_bg_blur`）与锁定背景缩放 `1.0`（`sysglass_bg_no_scale`，默认开启，消除 `0.92x` 镜像收缩）；在 `com.vivo.hiboard` / `com.vivo.connbase.connectcenter` 中以 `appGlassHost` 模式运行，需同时开启 `sysglass` 与 `sysglass_apps`（默认关闭）。
+- **`HiboardGlass`**：`com.bbk.launcher2` 中仅在 `HiBoardBlurControllerImpl.onHiBoardProgressed` 调用内缩放 `TransitionBlurView.setClarity` 首参；`com.vivo.hiboard` 中仅对资源名 `hiboard_blur_view` 缩放 `View.setMaterialBlurRadius`，由 `hiboard_blur_percent`（0–100）独立控制。
 - **`PanelBlurFps`**：Hook `VivoBlurRender` 帧率追踪器，控制通知/控制中心完全展开时的全局模糊录制帧率策略。
 - **`PanelDarkGlass`**：独立为通知中心或控制中心玻璃材质叠加可调深度的深色染色层。
 
@@ -138,21 +150,27 @@ flowchart TB
 
 - **状态栏液态玻璃胶囊（`SbCapsule` / `SbGlyph` / `SbReadouts`）**：
   - 挂载于 `PhoneStatusBarView`（及可选 `VivoKeyguardStatusBarView` 锁屏同步），将 `network_speed` / `mobile` / `wifi` / `airplane` 加入 `StatusIconContainer` 忽略槽位并隐藏原生电池（可选拦截 `Clock` 将时间移入右侧）。
-  - 自绘电量信号圆环（`SbGlyph`：圆环/三层环/双侧点/自定义）、网速与电池温度读数（`SbReadouts`）及独立液态玻璃背景；网速支持在自定义单行与系统原生双行样式间热切换。
+  - 自绘电量信号圆环（`SbGlyph`：圆环/三层环/双侧点/自定义）、网速与电池温度读数（`SbReadouts`）及独立液态玻璃背景；网速支持在自定义单行与系统原生双行样式间热切换。图标大小 10–35 dp，自定义样式支持电量衰减方向、槽位大小（50%–125%）、胶囊上沿槽与 R 角圆润度（0%–200%）；可选将 VPN 状态合并到主 Wi-Fi 或移动数据制式图标（无可用槽位时保留原生 VPN 图标）。
   - 当原子岛展开造成空间挤压时，按优先级渐进隐藏次要图标 → 温度 → 网速 → 右侧时间（单窄胶囊下保留网速 + 温度），确保电池圆环不缩水且不越界。
 - **原生状态栏双卡信号堆叠（`SbSignalStack`）**：
   - 仅作用于顶栏与锁屏 `StatusIconContainer`（不触碰控制中心双行运营商信号）；当 `SbCapsule` 接管 `"mobile"` 槽位时自动跳过并完整还原，两者零冲突。
   - 保留卡 2 视图附着以持续接收 `MobileIconBinder` 更新，通过 Hook `ModernStatusBarView.isIconVisible()` 隐藏卡 2 槽位、复用原生容器排版与原子岛避让；在卡 1 宿主上绘制 `StackedSignalDrawable`（上排卡 1 四格竖条 + 下排卡 2 四颗圆角胶囊）。
   - 仅在纯移动数据活跃（非 Wi-Fi 且移动数据开启）时，在信号格右侧以 iOS 轻中等字重自绘 `NetworkTypeDrawable`（`5G`/`5GA`/`4G` 等），与堆叠信号格顶底双边齐平，同时支持隐藏制式标、切换字体与缩放大小（80%~120%），并在原子岛挤压状态栏时自动隐藏制式标、保留堆叠信号格；同时隐藏 `#inout_container` / `#mobile_in` / `#mobile_out` 上下数据箭头，退出堆叠时无损恢复。
 
-## 6. 设置首页入口与系统升级屏蔽
+## 6. 桌面与负一屏扩展
+
+- **`LauncherDock`（`com.bbk.launcher2` 主进程）**：Hook `NinePatchInsideBlurView` 的遮罩 alpha / 底色 alpha，以及 Material SDK builder 的整体不透明度与模糊系数；通过 `dock_on`、`dock_tint`、`dock_alpha`、`dock_blur` 热调节，重放时保留原始底色与材质不透明度。
+- **`LauncherWidget` / `LauncherWidgetText` / `WidgetTextColor`**：识别 `AppWidgetHostView` 与 Launcher/QuickCard 宿主，仅缩放背景 Drawable 的 alpha（`widget_alpha`）；按近白（最小通道 ≥210）与近黑（最大通道 ≤65）阈值替换小组件文字颜色（`widget_text_on_dark` / `widget_text_on_light`，支持 `#RRGGBB` 与跟随系统），挂载、换色与关闭时尽量还原；睡眠、设备电量小组件允许调整 Ripple 背景 alpha。
+- **`HiboardGlass`**：`com.bbk.launcher2` 中仅在 `onHiBoardProgressed` 调用内缩放过渡模糊首参；`com.vivo.hiboard` 中对资源名 `hiboard_blur_view` 缩放 `setMaterialBlurRadius`，由 `hiboard_blur_percent` 独立控制并缓存原始请求用于热更新。
+
+## 7. 设置首页入口与系统升级屏蔽
 
 - **`SettingsHook`（`com.android.settings`）**：Hook `dashboard.a` 构造在下标 0 插入单例 `Tile`（id `-0x46535558`），Hook `h0.B` 持有适配器支持开关实时增删，在 `h0$h` 绑定后绘制光学居中图标、标题与摘要，点击跳转 `SettingsActivity`。
 - **`UpdaterHook`（`com.bbk.updater`）**：
   - 自动检查：Hook `UpdateCheckStrategy.startAutoCheck` 及开机/小时级闹钟注册（放行公测/内测页即时刷新）。
   - 联网检查：首次通过随 APK 解压的 `libdexkit.so`（`DexKitBridge`）按特征搜索混淆后的检查任务方法，并按系统升级 APK 的路径/大小/修改时间缓存至设备加密存储；开启屏蔽时直接返回 `retcode 210`（「已是最新版本」），由原版流程清除红点与旧缓存。
 
-## 7. 构建与发布流水线
+## 8. 构建与发布流水线
 
 ```mermaid
 flowchart LR
