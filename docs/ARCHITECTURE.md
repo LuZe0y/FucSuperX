@@ -1,6 +1,6 @@
 # FucSuperX 架构说明（v4.3.0）
 
-包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（41 个 Java 文件）。
+包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（45 个 Java 文件）。
 
 ## 1. 总览：进程、作用域与入口分发
 
@@ -20,7 +20,7 @@ flowchart LR
         SS["绝对隔离：仅 Conf + IslandWhitelist"]
     end
     subgraph P1["com.android.systemui"]
-        SYS["SystemGlass / PanelBlurFps / PanelDarkGlass<br/>NcLand / NcTopBlur / NcSpacing / NcBackground<br/>SbCapsule / SbSignalStack<br/>插件 CL → IslandWhitelist / IslandNoticePoster / NcHeader"]
+        SYS["SystemGlass / PanelBlurFps / PanelDarkGlass<br/>NcLand / NcTopBlur / NcSpacing / NcBackground<br/>SbCapsule / SbSignalStack<br/>插件 CL → SystemGlass 背景模糊 / IslandWhitelist / IslandNoticePoster / NcHeader"]
     end
     subgraph P2["com.vivo.systemuiplugin"]
         PLG["主进程：SystemGlass + IslandWhitelist(设置项)<br/>:island 进程：IslandGlass / IslandLeftShift / IslandWhitelist / IslandNoticeRenderer"]
@@ -61,8 +61,8 @@ flowchart LR
 | 作用域 | 运行进程 | 挂载模块 | 说明 |
 | --- | --- | --- | --- |
 | `system` | `system_server` | `IslandWhitelist.installSystemServer` | 可选；仅开放实况通知白名单需要。`onModuleLoaded` 检测到 `systemServer` 后立即返回，只初始化 `Conf` 与 `IslandWhitelist` |
-| `com.android.systemui` | `com.android.systemui` | `SystemGlass`、`PanelBlurFps`、`PanelDarkGlass`、`NcLand`、`NcTopBlur`、`NcSpacing`、`NcBackground`、`SbCapsule`、`SbSignalStack`；并 Hook `BaseDexClassLoader` 捕获插件 `ClassLoader` 挂载 `IslandWhitelist`、`IslandNoticePoster`、`NcHeader` | 核心宿主进程 |
-| `com.vivo.systemuiplugin` | `com.vivo.systemuiplugin` / `:island` | 主进程：`SystemGlass`、`IslandWhitelist.installSettings`；`:island` 进程：`IslandGlass`、`IslandLeftShift`、`IslandWhitelist.installPlugin`、`IslandNoticeRenderer` | 原子岛与通知管理设置页所在插件 |
+| `com.android.systemui` | `com.android.systemui` | `SystemGlass`、`PanelBlurFps`、`PanelDarkGlass`、`NcLand`、`NcTopBlur`、`NcSpacing`、`NcBackground`、`SbCapsule`、`SbSignalStack`；并 Hook `BaseDexClassLoader` 捕获插件 `ClassLoader` 挂载 `SystemGlass` 插件背景模糊、`IslandWhitelist`、`IslandNoticePoster`、`NcHeader` | 核心宿主进程 |
+| `com.vivo.systemuiplugin` | `com.vivo.systemuiplugin` / `:island` | 主进程：`SystemGlass`（含插件 APK 背景模糊）、`IslandWhitelist.installSettings`；`:island` 进程：`IslandGlass`、`IslandLeftShift`、`IslandWhitelist.installPlugin`、`IslandNoticeRenderer` | 原子岛与通知管理设置页所在插件 |
 | `com.android.settings` | `com.android.settings` | `SettingsHook` | 在系统「设置」首页顶部插入 FucSuperX 入口 |
 | `com.bbk.updater` | `com.bbk.updater` | `UpdaterHook` | 可选；屏蔽系统自动/手动更新检查与红点 |
 | `com.bbk.launcher2` | `com.bbk.launcher2` 主进程 | `LauncherDock`、`LauncherWidget`（含 `LauncherWidgetText`）、`HiboardGlass.installLauncher` | Dock 材质、小组件背景与文字颜色、负一屏滑动过渡模糊 |
@@ -130,7 +130,8 @@ flowchart TB
 
 ### 4.1 系统液态玻璃（`SystemGlass` / `PanelBlurFps` / `PanelDarkGlass`）
 
-- **`SystemGlass`**：作用于 `SystemUI` 与插件主进程（排除 `:island` 进程、音量面板、`SbCapsule` 自管背景及可选排除非通知栏/控制中心/锁屏弹窗）。拦截 `BlurMaterial.resolveGlassEffectBlurGeometryByStyle` 与 `VivoViewImpl.setMaterialCustomized` 缩放预设 `401~434` 及样式 `0` 参数，并缓存原始调用以实现无重启即时重放。在 `SystemUI` 侧额外 Hook `VivoDynamicBlurBg` 控制全屏背景模糊（`sysglass_bg_blur`）与锁定背景缩放 `1.0`（`sysglass_bg_no_scale`，默认开启，消除 `0.92x` 镜像收缩）；在 `com.vivo.hiboard` / `com.vivo.connbase.connectcenter` 中以 `appGlassHost` 模式运行，需同时开启 `sysglass` 与 `sysglass_apps`（默认关闭）。
+- **`SystemGlass`**：作用于 `SystemUI` 与插件主进程（排除 `:island` 进程、音量面板、`SbCapsule` 自管背景及可选排除非通知栏/控制中心/锁屏弹窗）。拦截 `BlurMaterial.resolveGlassEffectBlurGeometryByStyle` 与 `VivoViewImpl.setMaterialCustomized`（10 / 13 / 14 参重载）缩放预设 `401~434` 及样式 `0` 参数，并记录 `setMaterialForce`（2 / 3 参重载）与自定义参数以实现无重启即时重放。下拉全屏背景模糊（`sysglass_bg_blur`）与背景缩放锁定 `1.0`（`sysglass_bg_no_scale`，默认开启，消除 `0.92x` 镜像收缩）同时 Hook `SystemUI` 与插件 `SystemUIPlugin` 两个 APK 的 `VivoDynamicBlurBg.setBlurRadius` / `setMaterialScale`（插件进程及其在 `SystemUI` 进程内动态加载的插件 `ClassLoader` 都安装），每类独立记录并重放；目标由 `SystemUiDex` 解析（固定类名直连优先，DexKit 按 setter 字符串/代理调用结构兜底并缓存）。在 `com.vivo.hiboard` / `com.vivo.connbase.connectcenter` 中以 `appGlassHost` 模式运行，需同时开启 `sysglass` 与 `sysglass_apps`（默认关闭）。
+- **`SystemUiDex`（DexKit 目标解析）**：解析 `com.android.systemui` 与 `com.vivo.systemuiplugin` 两个 APK 中包名不同的 `VivoDynamicBlurBg`（类或私有 setter 改名时通过 DexKit `usingStrings` / `addInvoke` 定位并校验 `void(float)` 签名），结果按 `QUERY_VER + APK 路径/大小/修改时间` 缓存到对应 APK 设备加密目录；直连成功或命中缓存时不加载 `libdexkit.so`。
 - **`HiboardGlass`**：`com.bbk.launcher2` 中仅在 `HiBoardBlurControllerImpl.onHiBoardProgressed` 调用内缩放 `TransitionBlurView.setClarity` 首参；`com.vivo.hiboard` 中仅对资源名 `hiboard_blur_view` 缩放 `View.setMaterialBlurRadius`，由 `hiboard_blur_percent`（0–100）独立控制。
 - **`PanelBlurFps`**：Hook `VivoBlurRender` 帧率追踪器，控制通知/控制中心完全展开时的全局模糊录制帧率策略。
 - **`PanelDarkGlass`**：独立为通知中心或控制中心玻璃材质叠加可调深度的深色染色层。
@@ -162,10 +163,12 @@ flowchart TB
 - **`LauncherDock`（`com.bbk.launcher2` 主进程）**：Hook `NinePatchInsideBlurView` 的遮罩 alpha / 底色 alpha，以及 Material SDK builder 的整体不透明度与模糊系数；通过 `dock_on`、`dock_tint`、`dock_alpha`、`dock_blur` 热调节，重放时保留原始底色与材质不透明度。
 - **`LauncherWidget` / `LauncherWidgetText` / `WidgetTextColor`**：识别 `AppWidgetHostView` 与 Launcher/QuickCard 宿主，仅缩放背景 Drawable 的 alpha（`widget_alpha`）；按近白（最小通道 ≥210）与近黑（最大通道 ≤65）阈值替换小组件文字颜色（`widget_text_on_dark` / `widget_text_on_light`，支持 `#RRGGBB` 与跟随系统），挂载、换色与关闭时尽量还原；睡眠、设备电量小组件允许调整 Ripple 背景 alpha。
 - **`HiboardGlass`**：`com.bbk.launcher2` 中仅在 `onHiBoardProgressed` 调用内缩放过渡模糊首参；`com.vivo.hiboard` 中对资源名 `hiboard_blur_view` 缩放 `setMaterialBlurRadius`，由 `hiboard_blur_percent` 独立控制并缓存原始请求用于热更新。
+- **`LauncherDex`（DexKit 目标解析）**：新增 Hook 内部目标（Dock `q(float)` / `setColor(int)`、Material SDK builder `b0(float)` 与目标 View 字段、`c9.d.x(View,float,boolean,float)` 的 `"setDockViewMaterialEffect"` 常量、`onHiBoardProgressed` / `setClarity`、`AppWidgetHostView` 子类与 `getAppWidgetInfo` 宿主）通过 DexKit 按结构特征唯一命中；结果与固定回退值按 `QUERY_VER + APK 路径/大小/修改时间` 序列化缓存到目标 APK 设备加密目录，命中缓存时不加载 `libdexkit.so`、不打开 DexKit。稳定未混淆的 framework API（`View` / `TextView` 生命周期与背景/文字颜色回调、`View.setMaterialBlurRadius`）仍按固定签名直接 Hook。
+- **公共 DexKit 基础设施**：`DexKitSupport` 统一懒加载 `libdexkit.so`（`System.loadLibrary` 失败时按 `nativeLibraryDir/libdexkit.so`）及原子缓存文件读写；`UpdaterHook` 复用同一 native/缓存实现并保留其独立搜索特征。
 
 ## 7. 设置首页入口与系统升级屏蔽
 
-- **`SettingsHook`（`com.android.settings`）**：Hook `dashboard.a` 构造在下标 0 插入单例 `Tile`（id `-0x46535558`），Hook `h0.B` 持有适配器支持开关实时增删，在 `h0$h` 绑定后绘制光学居中图标、标题与摘要，点击跳转 `SettingsActivity`。
+- **`SettingsHook`（`com.android.settings`）**：Hook `dashboard.a` 构造在下标 0 插入单例 `Tile`（id `-0x46535558`），Hook `h0.B` 持有适配器支持开关实时增删，在 `h0$h` 绑定后绘制光学居中图标、标题与摘要，点击跳转 `SettingsActivity`。当前 ROM 的固定入口优先直连；`SettingsDex` 在直连失败时通过 DexKit 按 `Tile` 类型、`(List, List)` 适配器方法、6 参绑定方法与 `dashboard` 内部类/字段特征恢复目标并校验，避免 ROM 更新后设置入口静默失效。
 - **`UpdaterHook`（`com.bbk.updater`）**：
   - 自动检查：Hook `UpdateCheckStrategy.startAutoCheck` 及开机/小时级闹钟注册（放行公测/内测页即时刷新）。
   - 联网检查：首次通过随 APK 解压的 `libdexkit.so`（`DexKitBridge`）按特征搜索混淆后的检查任务方法，并按系统升级 APK 的路径/大小/修改时间缓存至设备加密存储；开启屏蔽时直接返回 `retcode 210`（「已是最新版本」），由原版流程清除红点与旧缓存。

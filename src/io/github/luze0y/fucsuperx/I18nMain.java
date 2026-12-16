@@ -42,7 +42,7 @@ final class I18nMain {
         m.put("负一屏与连接中心", "HiBoard & Connection Center");
         m.put("调节这两个应用的原生玻璃材质；负一屏整屏模糊单独设置",
                 "Adjust native glass in these apps; HiBoard scene blur is separate");
-        m.put("负一屏背景模糊（%）", "HiBoard Background Blur (%)");
+        m.put("负一屏背景模糊", "HiBoard Background Blur");
         m.put("包括滑动过渡背景与负一屏背景模糊层", "Includes swipe transition and HiBoard blur layer");
         m.put("状态栏", "Status Bar");
         m.put("图标样式、读数与玻璃背景", "Icons, readouts & glass backdrop");

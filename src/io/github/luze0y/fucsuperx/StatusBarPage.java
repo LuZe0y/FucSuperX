@@ -180,7 +180,7 @@ final class StatusBarPage extends LinearLayout {
         sizing.toggle(I18n.t("按电量着色"), I18n.t("充电绿、省电黄、20% 以下红"), key("_color"), "0");
 
         String[] drainLabels = {I18n.t("上·顺时针"), I18n.t("下·顺时针"), I18n.t("上·逆时针"), I18n.t("下·逆时针")};
-        drains = new Options(drainLabels, drainLabels.length, false, i -> {
+        drains = new Options(drainLabels, 2, false, i -> {
             if (!DRAINS[i].equals(currentDrain())) save("_drain", DRAINS[i]);
         });
         LinearLayout drainBox = sizing.block(I18n.t("电量衰减方向"),

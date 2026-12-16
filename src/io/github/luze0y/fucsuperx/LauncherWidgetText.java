@@ -13,15 +13,15 @@ import android.widget.TextView;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.WeakHashMap;
 
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
 
-/** Changes only host-rendered widget text; does not tint icons, charts, or bitmap content. */
+/** 只调整宿主渲染的小组件文字颜色，不处理图标、图表或位图内容。 */
 final class LauncherWidgetText {
     private static final String TAG = "FucSuperX";
-    private static final String VIVO = "com.bbk.launcher2.widget.quickcard.";
     private final XposedModule module;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final WeakHashMap<TextView, Colors> live = new WeakHashMap<>();
@@ -30,6 +30,7 @@ final class LauncherWidgetText {
     private final Method colors = optional(ColorStateList.class, "getColors");
     private TextView applying;  // only on the main thread
     private int white, black;
+    private boolean loggedStateful;
     private final Runnable refresh = () -> {
         reload();
         for (TextView v : new ArrayList<>(live.keySet())) {
@@ -41,10 +42,9 @@ final class LauncherWidgetText {
         ColorStateList original, applied;
     }
 
-    LauncherWidgetText(XposedModule module, ClassLoader loader) {
+    LauncherWidgetText(XposedModule module, List<Class<?>> hosts) {
         this.module = module;
-        extraHosts = new Class<?>[]{load(loader, VIVO + "LauncherCardHostRootView"),
-                load(loader, VIVO + "LauncherQuickCardContainerView")};
+        extraHosts = hosts == null ? new Class<?>[0] : hosts.toArray(new Class<?>[0]);
     }
 
     void install() {
@@ -66,7 +66,7 @@ final class LauncherWidgetText {
     }
 
     private void reload() {
-        boolean enabled = "1".equals(Conf.get(LauncherWidget.PROP_ON, "0"));
+        boolean enabled = "1".equals(Conf.get(LauncherWidget.PROP_ON, "0").trim());
         white = enabled ? WidgetTextColor.parse(Conf.get(WidgetTextColor.WHITE, WidgetTextColor.AUTO)) : 0;
         black = enabled ? WidgetTextColor.parse(Conf.get(WidgetTextColor.BLACK, WidgetTextColor.AUTO)) : 0;
     }
@@ -78,8 +78,9 @@ final class LauncherWidgetText {
                 TextView v = (TextView) chain.getThisObject();
                 if (Looper.myLooper() != Looper.getMainLooper() || applying == v) return chain.proceed();
                 if ("onDraw".equals(name)) {
-                    if (!insideWidget(v)) return chain.proceed();
+                    if (white == 0 && black == 0) return chain.proceed();
                     Colors c = live.get(v);
+                    if (c == null && !insideWidget(v)) return chain.proceed();
                     android.text.TextPaint paint = v.getPaint();
                     int original = paint.getColor();
                     if (c != null && c.applied != null && v.getTextColors() == c.applied
@@ -124,6 +125,7 @@ final class LauncherWidgetText {
     private void update(TextView v) {
         Colors c = live.get(v);
         if (c == null) {
+            // 即使当前是默认跟随系统，也要登记已挂载的小组件文字，后续改色/开启开关才能热生效。
             if (!insideWidget(v)) return;
             c = new Colors();
             live.put(v, c);
@@ -156,7 +158,13 @@ final class LauncherWidgetText {
             int color = source.getDefaultColor(), next = WidgetTextColor.replace(color, white, black);
             return next == color ? source : ColorStateList.valueOf(next);
         }
-        if (states == null || colors == null) return source;
+        if (states == null || colors == null) {
+            if (!loggedStateful) {
+                loggedStateful = true;
+                Log.w(TAG, "widget text: ColorStateList state helpers unavailable, stateful colors unchanged");
+            }
+            return source;
+        }
         try {
             int[][] specs = (int[][]) states.invoke(source);
             int[] old = (int[]) colors.invoke(source);
@@ -164,18 +172,26 @@ final class LauncherWidgetText {
             for (int i = 0; i < next.length; i++) next[i] = WidgetTextColor.replace(next[i], white, black);
             return java.util.Arrays.equals(old, next) ? source : new ColorStateList(specs, next);
         } catch (ReflectiveOperationException | RuntimeException e) {
+            if (!loggedStateful) {
+                loggedStateful = true;
+                Log.w(TAG, "widget text: ColorStateList state helpers unavailable: " + e);
+            }
             // Never flatten pressed/disabled colors if this ROM does not expose the state list.
             return source;
         }
     }
 
     private static Method optional(Class<?> type, String name) {
-        try { return type.getMethod(name); }
-        catch (ReflectiveOperationException | RuntimeException ignored) { return null; }
-    }
-
-    private static Class<?> load(ClassLoader loader, String name) {
-        try { return loader.loadClass(name); }
-        catch (ClassNotFoundException | LinkageError ignored) { return null; }
+        try {
+            return type.getMethod(name);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        try {
+            Method m = type.getDeclaredMethod(name);
+            m.setAccessible(true);
+            return m;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return null;
+        }
     }
 }

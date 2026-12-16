@@ -1,10 +1,13 @@
 package io.github.luze0y.fucsuperx;
 
-/** Shared by the settings editor and the launcher hook. Zero means system color. */
+import java.util.regex.Pattern;
+
+/** 设置页与桌面文字 Hook 共用：0 表示跟随系统色。 */
 final class WidgetTextColor {
     static final String WHITE = "persist.land.widget_text_on_dark";
     static final String BLACK = "persist.land.widget_text_on_light";
     static final String AUTO = "auto";
+    private static final Pattern HEX = Pattern.compile("[0-9A-Fa-f]{6}");
 
     private WidgetTextColor() {}
 
@@ -12,7 +15,7 @@ final class WidgetTextColor {
         if (value == null) return 0;
         String rgb = value.trim();
         if (rgb.startsWith("#")) rgb = rgb.substring(1);
-        if (rgb.length() != 6 || !rgb.matches("[0-9A-Fa-f]{6}")) return 0;
+        if (rgb.length() != 6 || !HEX.matcher(rgb).matches()) return 0;
         return 0xff000000 | Integer.parseInt(rgb, 16);
     }
 

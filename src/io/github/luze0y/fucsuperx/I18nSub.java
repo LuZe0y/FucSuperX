@@ -140,8 +140,6 @@ final class I18nSub {
         put(m, "桌面", "Desktop");
         put(m, "Dock 栏", "Dock bar");
         put(m, "调节 Dock 栏的浓度、不透明度与模糊强度，仍由系统绘制", "Adjust Dock tint, opacity, and blur strength; the system still draws it");
-        put(m, "展开 Dock 栏设置", "Expand Dock bar settings");
-        put(m, "显示 Dock 栏的材质参数", "Show Dock bar material settings");
         put(m, "按倍数调节 Dock 的浓度、不透明度与模糊强度，仍由系统绘制", "Scale Dock tint, opacity and blur strength; the system still draws it");
         put(m, "浓度", "Tint");
         put(m, "遮罩与底色的透明度倍数", "Multiplier for mask and plate alpha");
@@ -150,8 +148,6 @@ final class I18nSub {
         put(m, "1.00 为系统原值，只往下降", "1.00 is the system value; only lower values apply");
         put(m, "桌面小组件", "Desktop widgets");
         put(m, "调节小组件背景板的不透明度，仍由系统绘制", "Adjust widget plate opacity; the system still draws it");
-        put(m, "展开小组件设置", "Expand widget settings");
-        put(m, "显示小组件背景板参数", "Show widget plate settings");
         put(m, "背景不透明度", "Plate opacity");
         put(m, "深色背景文字（原白字）", "Text on dark backgrounds (originally white)");
         put(m, "浅色背景文字（原黑字）", "Text on light backgrounds (originally black)");

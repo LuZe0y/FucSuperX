@@ -467,9 +467,9 @@ public class SettingsActivity extends Activity {
         appGlass.toggle(I18n.t("负一屏与连接中心"),
                 I18n.t("调节这两个应用的原生玻璃材质；负一屏整屏模糊单独设置"),
                 "persist.land.sysglass_apps", "0");
-        appGlass.slider(I18n.t("负一屏背景模糊（%）"), I18n.t("包括滑动过渡背景与负一屏背景模糊层"),
+        appGlass.slider(I18n.t("负一屏背景模糊"), I18n.t("包括滑动过渡背景与负一屏背景模糊层"),
                 HiboardGlass.PROP_BLUR, HiboardGlass.DEFAULT_BLUR,
-                0f, 100f, 1f, false, 0);
+                0f, 100f, 1f, false, 0, "%");
 
         heading(I18n.t("深色玻璃"), true);
         Card darkCard = card();
@@ -525,56 +525,37 @@ public class SettingsActivity extends Activity {
         bgBlurGroup.setVisibility(glassOn ? View.VISIBLE : View.GONE);
 
         heading(I18n.t("桌面"), true);
-        Card dockCard = card();
+        Card desktop = card();
         boolean dockOn = flag(LauncherDock.PROP_ON, "0");
-        boolean dockExpanded = flag("persist.land.dock_menu_expanded", "0");
         Card[] dockSettingsRef = new Card[1];
-        dockCard.toggle(I18n.t("Dock 栏"), I18n.t("调节 Dock 栏的浓度、不透明度与模糊强度，仍由系统绘制"),
+        desktop.toggle(I18n.t("Dock 栏"), I18n.t("调节 Dock 栏的浓度、不透明度与模糊强度，仍由系统绘制"),
                 LauncherDock.PROP_ON, "0", enabled -> {
                     if (dockSettingsRef[0] != null) {
-                        dockSettingsRef[0].setVisibility(enabled && flag("persist.land.dock_menu_expanded", "0")
-                                ? View.VISIBLE : View.GONE);
+                        dockSettingsRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
                     }
                 });
-        dockCard.toggle(I18n.t("展开 Dock 栏设置"), I18n.t("显示 Dock 栏的材质参数"),
-                "persist.land.dock_menu_expanded", "0", expanded -> {
-                    if (dockSettingsRef[0] != null) {
-                        dockSettingsRef[0].setVisibility(expanded && flag(LauncherDock.PROP_ON, "0")
-                                ? View.VISIBLE : View.GONE);
-                    }
-                });
-        Card dockSettings = dockCard.group();
+        Card dockSettings = desktop.group();
         dockSettingsRef[0] = dockSettings;
         dockSettings.slider(I18n.t("浓度"), I18n.t("遮罩与底色的透明度倍数"), "persist.land.dock_tint", "1", 0f, 3f, 0.05f, false, 2);
         dockSettings.slider(I18n.t("整体不透明度"), I18n.t("材质 alpha 倍数"), "persist.land.dock_alpha", "1", 0f, 1f, 0.05f, false, 2);
         dockSettings.slider(I18n.t("模糊强度"), I18n.t("1.00 为系统原值，只往下降"), "persist.land.dock_blur", "1", 0f, 1f, 0.05f, false, 2);
-        dockSettings.setVisibility(dockOn && dockExpanded ? View.VISIBLE : View.GONE);
+        dockSettings.setVisibility(dockOn ? View.VISIBLE : View.GONE);
 
-        Card widgetCard = card();
         boolean widgetOn = flag(LauncherWidget.PROP_ON, "0");
-        boolean widgetExpanded = flag("persist.land.widget_menu_expanded", "0");
         Card[] widgetSettingsRef = new Card[1];
-        widgetCard.toggle(I18n.t("桌面小组件"), I18n.t("调节小组件背景板的不透明度，仍由系统绘制"),
+        desktop.toggle(I18n.t("桌面小组件"), I18n.t("调节小组件背景板的不透明度，仍由系统绘制"),
                 LauncherWidget.PROP_ON, "0", enabled -> {
                     if (widgetSettingsRef[0] != null) {
-                        widgetSettingsRef[0].setVisibility(enabled && flag("persist.land.widget_menu_expanded", "0")
-                                ? View.VISIBLE : View.GONE);
+                        widgetSettingsRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
                     }
                 });
-        widgetCard.toggle(I18n.t("展开小组件设置"), I18n.t("显示小组件背景板参数"),
-                "persist.land.widget_menu_expanded", "0", expanded -> {
-                    if (widgetSettingsRef[0] != null) {
-                        widgetSettingsRef[0].setVisibility(expanded && flag(LauncherWidget.PROP_ON, "0")
-                                ? View.VISIBLE : View.GONE);
-                    }
-                });
-        Card widgetSettings = widgetCard.group();
+        Card widgetSettings = desktop.group();
         widgetSettingsRef[0] = widgetSettings;
         widgetSettings.slider(I18n.t("背景不透明度"), I18n.t("0.00 完全隐藏背景板，1.00 为原值"),
                 "persist.land.widget_alpha", "1", 0f, 1f, 0.05f, false, 2);
         widgetTextColorRow(widgetSettings, "深色背景文字（原白字）", WidgetTextColor.WHITE);
         widgetTextColorRow(widgetSettings, "浅色背景文字（原黑字）", WidgetTextColor.BLACK);
-        widgetSettings.setVisibility(widgetOn && widgetExpanded ? View.VISIBLE : View.GONE);
+        widgetSettings.setVisibility(widgetOn ? View.VISIBLE : View.GONE);
 
         footer(I18n.t("倍数 1.00 为系统原值；点按滑块右侧数值可恢复默认。原子岛不受本页影响。"));
     }

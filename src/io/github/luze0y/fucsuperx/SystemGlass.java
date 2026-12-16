@@ -1,5 +1,6 @@
 package io.github.luze0y.fucsuperx;
 
+import android.content.pm.ApplicationInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -12,9 +13,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
 import io.github.libxposed.api.XposedModule;
@@ -27,7 +30,7 @@ import io.github.libxposed.api.XposedModule;
  * 1. BlurMaterial.resolveGlassEffectBlurGeometryByStyle(geometry, style)：液态玻璃预设 401~434
  *    解析后按倍数缩放模糊 / 饱和 / 染色层 / 折射 / 边缘高光。每个几何对象记住「原值」和「上次写出值」：
  *    解析器没重写的字段从原值重新计算，所以重复解析不会叠乘，倍数改回 1 也能恢复原样。
- * 2. VivoViewImpl.setMaterialCustomized(10 参 / 14 参)：所有自定义材质的汇合点（重载互相转调时只处理最外层）。
+ * 2. VivoViewImpl.setMaterialCustomized(10 参 / 13 参 / 14 参)：所有自定义材质的汇合点（重载互相转调时只处理最外层）。
  *    style 401~434 用液态玻璃倍数，style 0（控制中心等三层材质）用「样式 0」倍数，其他预设不动。
  *    取不到当前 style 时用该位置最近一次 setMaterialForce 的 style 兜底。
  * 3. getGlassEffectParamsByStyle 内部解析不缩放：OriginUI 取这份参数后会走 setMaterialCustomized(Bundle)，
@@ -49,8 +52,8 @@ import io.github.libxposed.api.XposedModule;
  *   sysglass_refr        折射强度                       sysglass_refr_r   折射范围
  *   sysglass_light       边缘高光强度                   sysglass_light_w  边缘高光宽度
  *   sysglass_zero_tint   样式 0 染色层不透明度          sysglass_zero_blur 样式 0 模糊半径
- *   sysglass_bg_blur     下拉通知 / 控制中心背后的全屏背景模糊（VivoDynamicBlurBg.setBlurRadius，0~1 比例，结果上限 1）
- *   sysglass_bg_no_scale 1=关闭下拉背景缩放（锁定 1.0，消除四周镜像收缩，默认），0=系统原样（独立于 sysglass 总开关）
+ *   sysglass_bg_blur     下拉通知 / 控制中心背后的全屏背景模糊（SystemUI 与插件 APK 的 VivoDynamicBlurBg.setBlurRadius，0~1 比例，结果上限 1）
+ *   sysglass_bg_no_scale 1=关闭下拉背景缩放（SystemUI 与插件 APK 的 setMaterialScale 锁定 1.0，消除四周镜像收缩，默认），0=系统原样（独立于 sysglass 总开关）
  *   sysglass_apps        1=对智慧桌面和连接中心应用的原生材质应用上述倍数（默认关闭）
  */
 final class SystemGlass {
@@ -78,6 +81,7 @@ final class SystemGlass {
     private static final class Rec {
         final int[] style = new int[MAX_POS];
         final Object[][] force = new Object[MAX_POS][];
+        final Method[] fm = new Method[MAX_POS];
         final Method[] cm = new Method[MAX_POS];
         final Object[][] cargs = new Object[MAX_POS][];
 
@@ -121,12 +125,23 @@ final class SystemGlass {
     private volatile float bgBlur = 1;
     // 背景模糊倍数下限：传给 VivoDynamicBlurBg.setBlurRadius 的值变成 0 会导致 SystemUI 崩溃
     private static final float BG_BLUR_MIN = 0.05f;
-    private final Map<Object, Float> bgLast = new WeakHashMap<>();
-    private volatile Method mBgSet;
+    private final List<BgHook> bgHooks = new CopyOnWriteArrayList<>();
+
+    /** 单个 VivoDynamicBlurBg 类（SystemUI 或插件 APK）的背景模糊 / 缩放 Hook 状态。 */
+    private static final class BgHook {
+        final Class<?> cls;
+        final Method blurSet, scaleSet;
+        final Map<Object, Float> blurLast = Collections.synchronizedMap(new WeakHashMap<>());
+        final Map<Object, Float> scaleLast = Collections.synchronizedMap(new WeakHashMap<>());
+
+        BgHook(Class<?> cls, Method blurSet, Method scaleSet) {
+            this.cls = cls;
+            this.blurSet = blurSet;
+            this.scaleSet = scaleSet;
+        }
+    }
     // 关闭下拉面板背景缩放（默认开启，独立于 sysglass 总开关）：VivoDynamicBlurBg 实例 -> 最近一次原始 scale
     private volatile boolean bgNoScale = true;
-    private final Map<Object, Float> bgScaleLast = new WeakHashMap<>();
-    private volatile Method mBgScaleSet;
     private final Runnable replayBgScaleTask = () -> {
         int n = replayBgScale();
         Log.i(TAG, "system glass bg scale live reapply x" + n + " (noScale=" + bgNoScale + ")");
@@ -243,106 +258,132 @@ final class SystemGlass {
         Log.i(TAG, "system glass hooks installed (customized x" + n + ", live reapply)");
     }
 
-    /** SystemUI 主进程 ClassLoader 就绪后安装：下拉面板背景模糊倍数与背景缩放锁定。 */
-    void installSysui(ClassLoader cl) throws Throwable {
-        Class<?> c = cl.loadClass("com.vivo.systemui.statusbar.panel.background.VivoDynamicBlurBg");
-        Method m = c.getDeclaredMethod("setBlurRadius", float.class);
-        m.setAccessible(true);
-        module.hook(m).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-            Object a = chain.getArg(0);
-            if (!(a instanceof Float)) return chain.proceed();
-            float raw = (Float) a;
-            synchronized (bgLast) {
-                bgLast.put(chain.getThisObject(), raw);
-            }
-            float k = on ? bgBlur : 1f;
-            if (k == 1f || raw <= 0f || Float.isNaN(raw)) return chain.proceed();
-            return chain.proceed(new Object[]{Math.min(1f, Math.max(raw * BG_BLUR_MIN, raw * k))});
-        });
-        mBgSet = m;
-        Log.i(TAG, "system glass bg blur hook installed");
+    /** SystemUI 主进程 ClassLoader 就绪后安装其自带的 VivoDynamicBlurBg Hook。 */
+    void installSysui(ClassLoader cl, ApplicationInfo ai) {
+        installBg(cl, ai, false);
+    }
 
-        try {
-            Method ms = findMethod(c, "setMaterialScale", float.class);
-            if (ms == null) {
-                Log.w(TAG, "system glass bg scale method not found");
-                return;
+    /** 插件 APK（SystemUIPlugin）的 VivoDynamicBlurBg；在插件进程或 SystemUI 动态加载插件时调用。 */
+    void installPluginBg(ClassLoader cl, ApplicationInfo ai) {
+        installBg(cl, ai, true);
+    }
+
+    private void installBg(ClassLoader cl, ApplicationInfo ai, boolean plugin) {
+        SystemUiDex.Targets t = SystemUiDex.resolve(module, cl, ai, plugin);
+        if (t.bgClass == null) {
+            Log.w(TAG, "system glass bg class not found (plugin=" + plugin + ")");
+            return;
+        }
+        BgHook hook;
+        synchronized (bgHooks) {
+            for (BgHook h : bgHooks) {
+                if (h.cls == t.bgClass) return;
             }
-            module.hook(ms).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                boolean forceOne = false;
-                try {
+            hook = new BgHook(t.bgClass, t.blurSet, t.scaleSet);
+            bgHooks.add(hook);
+        }
+        if (t.blurSet != null) {
+            try {
+                t.blurSet.setAccessible(true);
+                module.hook(t.blurSet).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object self = chain.getThisObject();
                     Object a = chain.getArg(0);
-                    if (self != null && c.isInstance(self) && a instanceof Float) {
-                        float raw = (Float) a;
-                        if (Float.isFinite(raw)) {
-                            synchronized (bgScaleLast) {
-                                bgScaleLast.put(self, raw);
+                    if (self == null || !(a instanceof Float)) return chain.proceed();
+                    float raw = (Float) a;
+                    hook.blurLast.put(self, raw);
+                    float k = on ? bgBlur : 1f;
+                    if (k == 1f || raw <= 0f || Float.isNaN(raw)) return chain.proceed();
+                    return chain.proceed(new Object[]{Math.min(1f, Math.max(raw * BG_BLUR_MIN, raw * k))});
+                });
+                Log.i(TAG, "system glass bg blur hook installed: " + t.bgClass.getName());
+            } catch (Throwable e) {
+                Log.w(TAG, "system glass bg blur hook failed: " + t.bgClass.getName(), e);
+            }
+        }
+        if (t.scaleSet != null) {
+            try {
+                t.scaleSet.setAccessible(true);
+                module.hook(t.scaleSet).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    boolean forceOne = false;
+                    try {
+                        Object self = chain.getThisObject();
+                        Object a = chain.getArg(0);
+                        if (self != null && hook.cls.isInstance(self) && a instanceof Float) {
+                            float raw = (Float) a;
+                            if (Float.isFinite(raw)) {
+                                hook.scaleLast.put(self, raw);
+                                forceOne = bgNoScale && raw != 1.0f;
                             }
-                            forceOne = bgNoScale && raw != 1.0f;
                         }
+                    } catch (Throwable ex) {
+                        Log.w(TAG, "system glass bg scale intercept failed", ex);
                     }
-                } catch (Throwable t) {
-                    Log.w(TAG, "system glass bg scale intercept failed", t);
-                }
-                return forceOne ? chain.proceed(new Object[]{1.0f}) : chain.proceed();
-            });
-            mBgScaleSet = ms;
-            Log.i(TAG, "system glass bg scale hook installed (noScale=" + bgNoScale
-                    + ", declared=" + ms.getDeclaringClass().getSimpleName() + ")");
-        } catch (Throwable t) {
-            Log.w(TAG, "system glass bg scale hook install failed", t);
+                    return forceOne ? chain.proceed(new Object[]{1.0f}) : chain.proceed();
+                });
+                Log.i(TAG, "system glass bg scale hook installed (noScale=" + bgNoScale
+                        + ", cls=" + t.bgClass.getName() + ")");
+            } catch (Throwable e) {
+                Log.w(TAG, "system glass bg scale hook failed: " + t.bgClass.getName(), e);
+            }
         }
     }
 
     private int replayBg() {
-        Method m = mBgSet;
-        if (m == null) return 0;
-        List<Object> objs = new ArrayList<>();
-        List<Float> vals = new ArrayList<>();
-        synchronized (bgLast) {
-            for (Map.Entry<Object, Float> e : bgLast.entrySet()) {
-                Object obj = e.getKey();
-                Float val = e.getValue();
-                if (obj != null && val != null) {
-                    objs.add(obj);
-                    vals.add(val);
+        int n = 0;
+        for (BgHook h : bgHooks) {
+            Method m = h.blurSet;
+            if (m == null) continue;
+            List<Object> objs = new ArrayList<>();
+            List<Float> vals = new ArrayList<>();
+            synchronized (h.blurLast) {
+                for (Map.Entry<Object, Float> e : h.blurLast.entrySet()) {
+                    Object obj = e.getKey();
+                    Float val = e.getValue();
+                    if (obj != null && val != null) {
+                        objs.add(obj);
+                        vals.add(val);
+                    }
                 }
             }
-        }
-        for (int i = 0; i < objs.size(); i++) {
-            try {
-                m.invoke(objs.get(i), vals.get(i)); // 经过上面的 Hook，按新倍数重新设置
-            } catch (Throwable t) {
-                Log.w(TAG, "system glass bg blur reapply failed", t);
+            for (int i = 0; i < objs.size(); i++) {
+                try {
+                    m.invoke(objs.get(i), vals.get(i));
+                } catch (Throwable ex) {
+                    Log.w(TAG, "system glass bg blur reapply failed", ex);
+                }
             }
+            n += objs.size();
         }
-        return objs.size();
+        return n;
     }
 
     private int replayBgScale() {
-        Method m = mBgScaleSet;
-        if (m == null) return 0;
-        List<Object> objs = new ArrayList<>();
-        List<Float> vals = new ArrayList<>();
-        synchronized (bgScaleLast) {
-            for (Map.Entry<Object, Float> e : bgScaleLast.entrySet()) {
-                Object obj = e.getKey();
-                Float val = e.getValue();
-                if (obj != null && val != null) {
-                    objs.add(obj);
-                    vals.add(val);
+        int n = 0;
+        for (BgHook h : bgHooks) {
+            Method m = h.scaleSet;
+            if (m == null) continue;
+            List<Object> objs = new ArrayList<>();
+            List<Float> vals = new ArrayList<>();
+            synchronized (h.scaleLast) {
+                for (Map.Entry<Object, Float> e : h.scaleLast.entrySet()) {
+                    Object obj = e.getKey();
+                    Float val = e.getValue();
+                    if (obj != null && val != null) {
+                        objs.add(obj);
+                        vals.add(val);
+                    }
                 }
             }
-        }
-        for (int i = 0; i < objs.size(); i++) {
-            try {
-                m.invoke(objs.get(i), vals.get(i)); // 经过 Hook，按当前 bgNoScale 实时切换 1.0f 或原值
-            } catch (Throwable t) {
-                Log.w(TAG, "system glass bg scale reapply failed", t);
+            for (int i = 0; i < objs.size(); i++) {
+                try {
+                    m.invoke(objs.get(i), vals.get(i));
+                } catch (Throwable ex) {
+                    Log.w(TAG, "system glass bg scale reapply failed", ex);
+                }
             }
+            n += objs.size();
         }
-        return objs.size();
+        return n;
     }
 
     private int hookCustomized(Class<?> vi) {
@@ -350,7 +391,7 @@ final class SystemGlass {
         for (Method x : vi.getDeclaredMethods()) {
             if (!x.getName().equals("setMaterialCustomized")) continue;
             final int n = x.getParameterCount();
-            if (n != 10 && n != 14) continue;
+            if (n != 10 && n != 13 && n != 14) continue;
             Class<?>[] ps = x.getParameterTypes();
             final int fin = n == 10 ? 8 : 11;
             final int[] ops = n == 10 ? new int[]{3, 6} : new int[]{3, 6, 9};
@@ -394,27 +435,36 @@ final class SystemGlass {
         return count;
     }
 
-    /** setMaterial 的汇合点：只记录（用于 style 兜底和实时重放），不改参数。 */
+    /** setMaterial 的汇合点：只记录（用于 style 兜底和实时重放），不改参数；兼容 2 参与 3 参重载。 */
     private void hookForce(Class<?> vi) throws Throwable {
-        Method force = vi.getDeclaredMethod("setMaterialForce", int.class, int.class, int.class);
+        Method force2 = findMethod(vi, "setMaterialForce", int.class, int.class);
+        Method force3 = findMethod(vi, "setMaterialForce", int.class, int.class, int.class);
+        mForce = force3 != null ? force3 : force2;
+        if (force2 != null) hookForceMethod(force2, 2);
+        if (force3 != null) hookForceMethod(force3, 3);
+    }
+
+    private void hookForceMethod(Method force, int arity) throws Throwable {
         force.setAccessible(true);
-        mForce = force;
         module.hook(force).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             if (NcTextGlass.applyingBlur() != null) return chain.proceed();
             Object[] args = chain.getArgs().toArray();
             Object me = chain.getThisObject();
             int cat = category(me);
+            int pos = arity == 3 && args.length > 2 && args[2] instanceof Integer
+                    ? (Integer) args[2] : 0;
             if (cat == CAT_VOLUME) {
                 Object r0 = skipping(chain);
-                if (args[2] instanceof Integer) clearRec(me, (Integer) args[2]);
+                clearRec(me, pos);
                 return r0;
             }
             Object r = skip(cat) ? skipping(chain) : chain.proceed();
-            if (args[0] instanceof Integer && args[2] instanceof Integer) {
-                int style = (Integer) args[0], pos = (Integer) args[2];
+            if (args.length >= 2 && args[0] instanceof Integer && args[1] instanceof Integer
+                    && (arity == 2 || args[2] instanceof Integer)) {
+                int style = (Integer) args[0];
                 Object self = chain.getThisObject();
                 if (Boolean.TRUE.equals(r) && (style == 0 || (style >= GLASS_MIN && style <= GLASS_MAX)))
-                    recordForce(self, pos, args, style);
+                    recordForce(self, pos, args, style, force);
                 else
                     clearRec(self, pos);
             }
@@ -501,6 +551,7 @@ final class SystemGlass {
         for (int p = 0; p < MAX_POS; p++) {
             cp.style[p] = src.style[p];
             cp.force[p] = src.force[p];
+            cp.fm[p] = src.fm[p];
             cp.cm[p] = src.cm[p];
             cp.cargs[p] = src.cargs[p];
             any |= src.force[p] != null || src.cargs[p] != null;
@@ -599,12 +650,13 @@ final class SystemGlass {
         return r;
     }
 
-    private void recordForce(Object impl, int pos, Object[] args, int style) {
+    private void recordForce(Object impl, int pos, Object[] args, int style, Method method) {
         if (pos < 0 || pos >= MAX_POS) return;
         synchronized (recs) {
             Rec r = rec(impl);
             r.style[pos] = style;
             r.force[pos] = args;
+            r.fm[pos] = method;
             r.cm[pos] = null; // 新预设：之前的自定义参数作废
             r.cargs[pos] = null;
         }
@@ -626,6 +678,7 @@ final class SystemGlass {
             if (r == null) return;
             r.style[pos] = -1;
             r.force[pos] = null;
+            r.fm[pos] = null;
             r.cm[pos] = null;
             r.cargs[pos] = null;
         }
@@ -675,7 +728,10 @@ final class SystemGlass {
     private void replay(Object impl, View v, Rec r) {
         for (int p = 0; p < MAX_POS; p++) {
             try {
-                if (r.force[p] != null && mForce != null) mForce.invoke(impl, r.force[p]);
+                if (r.force[p] != null) {
+                    Method mf = r.fm[p] != null ? r.fm[p] : mForce;
+                    if (mf != null) mf.invoke(impl, r.force[p]);
+                }
                 if (r.cargs[p] != null && r.cm[p] != null) r.cm[p].invoke(impl, r.cargs[p]);
             } catch (Throwable t) {
                 Log.w(TAG, "system glass reapply failed", t);

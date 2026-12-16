@@ -8,7 +8,7 @@ AJAR=$SDK/platforms/android-35/android.jar
 API=libs/libxposed-api-102.jar
 # 模块界面进程用的 LSPosed 服务库（远程偏好，无需 root），打进 dex
 SVC=libs/libxposed-service-102.jar:libs/libxposed-interface-102.jar
-# DexKit（按特征搜索混淆后的类 / 方法，用于系统升级），依赖 kotlin-stdlib、flatbuffers
+# DexKit（按特征搜索混淆/随版本漂移的类 / 方法，用于系统升级与桌面/设置 Hook 目标解析），依赖 kotlin-stdlib、flatbuffers
 DEXKIT_AAR=libs/dexkit-2.3.0.aar
 DEXKIT_DEPS="libs/flatbuffers-java-23.5.26.jar libs/kotlin-stdlib-1.9.24.jar"
 OUT=build

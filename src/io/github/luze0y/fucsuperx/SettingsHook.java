@@ -5,6 +5,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
@@ -85,33 +86,23 @@ final class SettingsHook {
         this.module = module;
     }
 
-    void install(ClassLoader cl) throws Throwable {
+    void install(ClassLoader cl, ApplicationInfo ai) throws Throwable {
         syncLang();
-        Class<?> aCls = cl.loadClass("com.vivo.settings.dashboard.a");
-        Class<?> bCls = cl.loadClass("com.vivo.settings.dashboard.a$b");
-        Class<?> h0 = cl.loadClass("com.vivo.settings.dashboard.h0");
-        Class<?> eCls = cl.loadClass("com.vivo.settings.dashboard.h0$e");
-        Class<?> hCls = cl.loadClass("com.vivo.settings.dashboard.h0$h");
-        tileCls = cl.loadClass("com.vivo.settings.settingslib.drawer.Tile");
-
-        itemCtor = bCls.getDeclaredConstructor(Object.class, int.class, int.class);
-        itemCtor.setAccessible(true);
-        fItems = acc(aCls.getDeclaredField("a"));
-        fItemObj = acc(bCls.getDeclaredField("a"));
-        fVList = acc(eCls.getDeclaredField("h"));
-        fItemView = findField(eCls, "itemView");
-        for (Method x : eCls.getDeclaredMethods()) {
-            if (x.getName().equals("c") && x.getParameterCount() == 2 && x.getParameterTypes()[1] == tileCls) {
-                mCardStyle = acc(x);
-                break;
-            }
-        }
-        layoutTile = acc(h0.getDeclaredField("l")).getInt(null);
+        SettingsDex.Targets targets = SettingsDex.resolve(module, cl, ai);
+        tileCls = targets.tileCls;
+        itemCtor = targets.itemCtor;
+        fItems = targets.fItems;
+        fItemObj = targets.fItemObj;
+        fVList = targets.fVList;
+        fItemView = targets.fItemView;
+        mCardStyle = targets.cardStyle;
+        layoutTile = targets.layoutTile;
+        fAdapterList = targets.fAdapterList;
+        Method setCats = targets.setCats;
+        Method bind = targets.bind;
 
         // a(a$a) 构造很短，会被 ART 内联进 a$a.c()，直接 Hook 不触发。
         // 改为 Hook 适配器 h0.B(List, List)（synchronized，不会被内联）：原版建好列表后再插入入口。
-        fAdapterList = acc(h0.getDeclaredField("i"));
-        Method setCats = h0.getDeclaredMethod("B", List.class, List.class);
         module.hook(setCats).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object r = chain.proceed();
             Object ad = chain.getThisObject();
@@ -132,14 +123,6 @@ final class SettingsHook {
             return r;
         });
 
-        Method bind = null;
-        for (Method x : hCls.getDeclaredMethods()) {
-            if (x.getName().equals("e") && x.getParameterCount() == 6 && x.getParameterTypes()[0] == tileCls) {
-                bind = x;
-                break;
-            }
-        }
-        if (bind == null) throw new NoSuchMethodException("h0$h.e(Tile,...)");
         module.hook(bind).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object t = chain.getArg(0);
             Object currentTile = tile;

@@ -21,10 +21,12 @@ import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam;
  * 进程分发：
  * - system_server：仅初始化远程偏好与实况通知白名单；
  * - com.android.systemui：面板模糊帧率、系统液态玻璃、通知中心增强、状态栏胶囊、双卡信号堆叠，
- *   并监听 SystemUIPlugin 动态加载以挂载白名单、普通通知上岛发送端与通知中心头部；
- * - com.vivo.systemuiplugin（主进程）：系统液态玻璃、白名单设置入口；
+ *   并监听 SystemUIPlugin 动态加载以挂载插件背景模糊、白名单、普通通知上岛发送端与通知中心头部；
+ * - com.vivo.systemuiplugin（主进程）：系统液态玻璃（含插件 APK 背景模糊）、白名单设置入口；
  * - com.vivo.systemuiplugin:island：原子岛液态玻璃（IslandGlass）、胶囊左伸（IslandLeftShift）、
  *   普通通知上岛渲染端（IslandNoticeRenderer）与实况白名单；
+ * - com.bbk.launcher2 主进程：桌面 Dock（LauncherDock）、小组件（LauncherWidget）与负一屏过渡模糊（HiboardGlass）；
+ * - com.vivo.hiboard / com.vivo.connbase.connectcenter 主进程：应用液态玻璃（SystemGlass）与负一屏模糊层；
  * - 系统升级 / 系统设置：对应独立 Hook。
  */
 public class ModuleEntry extends XposedModule {
@@ -109,6 +111,13 @@ public class ModuleEntry extends XposedModule {
             ClassLoader pluginCl = param.getClassLoader();
             onPluginLoader(pluginCl);
             if (PLUGIN_PKG.equals(processName)) {
+                if (systemGlass != null) {
+                    try {
+                        systemGlass.installPluginBg(pluginCl, param.getApplicationInfo());
+                    } catch (Throwable t) {
+                        error("system glass plugin bg install failed", t);
+                    }
+                }
                 try {
                     IslandWhitelist.installSettings(this, pluginCl);
                 } catch (Throwable t) {
@@ -126,7 +135,7 @@ public class ModuleEntry extends XposedModule {
             }
             if (systemGlass != null) {
                 try {
-                    systemGlass.installSysui(cl);
+                    systemGlass.installSysui(cl, param.getApplicationInfo());
                 } catch (Throwable t) {
                     error("system glass bg blur install failed", t);
                 }
@@ -171,17 +180,17 @@ public class ModuleEntry extends XposedModule {
         }
         if (LAUNCHER.equals(pkg) && LAUNCHER.equals(processName) && param.isFirstPackage()) {
             try {
-                new LauncherDock(this).install(param.getClassLoader());
+                new LauncherDock(this).install(param.getClassLoader(), param.getApplicationInfo());
             } catch (Throwable t) {
                 error("launcher dock install failed", t);
             }
             try {
-                new LauncherWidget(this).install(param.getClassLoader());
+                new LauncherWidget(this).install(param.getClassLoader(), param.getApplicationInfo());
             } catch (Throwable t) {
                 error("launcher widget install failed", t);
             }
             try {
-                HiboardGlass.installLauncher(this, param.getClassLoader());
+                HiboardGlass.installLauncher(this, param.getClassLoader(), param.getApplicationInfo());
             } catch (Throwable t) {
                 error("hiboard scene glass install failed", t);
             }
@@ -196,7 +205,7 @@ public class ModuleEntry extends XposedModule {
         }
         if (SettingsHook.PKG.equals(pkg) && param.isFirstPackage()) {
             try {
-                new SettingsHook(this).install(param.getClassLoader());
+                new SettingsHook(this).install(param.getClassLoader(), param.getApplicationInfo());
             } catch (Throwable t) {
                 error("settings entry install failed", t);
             }
@@ -255,6 +264,13 @@ public class ModuleEntry extends XposedModule {
             error("island whitelist plugin install failed", t);
         }
         if (SYSUI.equals(processName)) {
+            if (systemGlass != null) {
+                try {
+                    systemGlass.installPluginBg(cl, null);
+                } catch (Throwable t) {
+                    error("system glass plugin bg install failed", t);
+                }
+            }
             try {
                 IslandNoticePoster.install(this, cl);
             } catch (Throwable t) {

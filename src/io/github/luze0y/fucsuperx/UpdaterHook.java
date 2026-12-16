@@ -5,8 +5,6 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -52,7 +50,6 @@ final class UpdaterHook {
     private static final int QUERY_VER = 1;
     private static final String CACHE = "fucsuperx_dexkit.properties";
 
-    private static volatile boolean nativeLoaded;
     private final XposedModule module;
 
     UpdaterHook(XposedModule module) {
@@ -145,18 +142,9 @@ final class UpdaterHook {
     /** 用 DexKit 定位检查任务的后台方法；命中缓存时不加载原生库、不搜索。 */
     private Method findCheckTask(ClassLoader cl, ApplicationInfo ai) throws Throwable {
         if (ai == null || ai.sourceDir == null) throw new IllegalStateException("missing updater apk path");
-        String apk = ai.sourceDir;
-        File f = new File(apk);
-        String key = QUERY_VER + "|" + apk + "|" + f.length() + "|" + f.lastModified();
-        String dir = ai.deviceProtectedDataDir != null ? ai.deviceProtectedDataDir : ai.dataDir;
-        File cache = dir == null ? null : new File(dir, CACHE);
-        Properties p = new Properties();
-        if (cache != null) {
-            try (FileInputStream in = new FileInputStream(cache)) {
-                p.load(in);
-            } catch (Throwable ignored) {
-            }
-        }
+        File cache = DexKitSupport.cacheFile(ai, CACHE);
+        String key = DexKitSupport.apkKey(ai, QUERY_VER);
+        Properties p = DexKitSupport.readCache(cache);
         String hit = key.equals(p.getProperty("key")) ? p.getProperty("check_task") : null;
         if (hit != null) {
             try {
@@ -166,10 +154,10 @@ final class UpdaterHook {
             }
         }
 
-        loadNative();
+        DexKitSupport.loadNative(module);
         long t0 = SystemClock.uptimeMillis();
         MethodData md;
-        try (DexKitBridge b = DexKitBridge.create(apk)) {
+        try (DexKitBridge b = DexKitBridge.create(ai.sourceDir)) {
             MethodDataList r = b.findMethod(FindMethod.create().matcher(new MethodMatcher()
                     .returnType(RESULT)
                     .paramTypes(Void[].class)
@@ -185,30 +173,8 @@ final class UpdaterHook {
             p.clear();
             p.setProperty("key", key);
             p.setProperty("check_task", md.toDexMethod().serialize());
-            File tmp = new File(dir, CACHE + "." + android.os.Process.myPid());
-            boolean written = false;
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                p.store(out, "FucSuperX DexKit cache");
-                written = true;
-            } catch (Throwable t) {
-                Log.w(TAG, "dexkit cache write: " + t);
-            }
-            if (!written || !tmp.renameTo(cache)) tmp.delete();
+            DexKitSupport.writeCache(cache, p);
         }
         return m;
-    }
-
-    /** libdexkit.so 随模块 APK 安装到 nativeLibraryDir；模块类加载器找不到时按绝对路径加载。 */
-    private void loadNative() {
-        if (nativeLoaded) return;
-        synchronized (UpdaterHook.class) {
-            if (nativeLoaded) return;
-            try {
-                System.loadLibrary("dexkit");
-            } catch (UnsatisfiedLinkError e) {
-                System.load(module.getModuleApplicationInfo().nativeLibraryDir + "/libdexkit.so");
-            }
-            nativeLoaded = true;
-        }
     }
 }
