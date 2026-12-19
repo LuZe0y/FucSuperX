@@ -1,4 +1,4 @@
-# FucSuperX 架构说明（v4.3.1）
+# FucSuperX 架构说明（v4.3.2）
 
 包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（45 个 Java 文件）。
 

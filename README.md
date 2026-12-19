@@ -86,6 +86,7 @@ docs/       架构说明
 ## 贡献者
 
 - [lhsjwz](https://github.com/lhsjwz)（[酷安主页](https://www.coolapk.com/u/21483657)）：状态栏自定义增强、桌面 Dock 与小组件、负一屏与应用液态玻璃等二改功能
+- 酷安：[@一二三四三伍陆染](https://www.coolapk.com/u/36563359)（[酷安主页](https://www.coolapk.com/u/36563359)）：17.0.9.51 实况通知白名单适配、Hook 安装健壮性与设置入口去重等修复
 
 ## 致谢
 
