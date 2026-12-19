@@ -3,11 +3,11 @@ package io.github.luze0y.fucsuperx;
 import android.util.Log;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
-import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedInterface.ExceptionMode;
@@ -38,6 +38,9 @@ final class IslandWhitelist {
 
     private static final String CLS_PLUGIN_HELPER = "com.vivo.systemuiplugin.common.whitelist.LiveUpdateWhitelistHelper";
     private static final String MTD_PLUGIN_HELPER = "isInWhitelist";
+    // 17.0.9.51 DEX: Helper only owns sCache; this policy now performs Set.contains.
+    private static final String CLS_PLUGIN_POLICY = "com.vivo.systemuiplugin.notification.superx.policy.VivoSuperXNotificationPolicy";
+    private static final String MTD_PLUGIN_POLICY = "isInLiveUpdateWhitelist";
 
     private static final String CLS_SETTING_UTILS = "com.vivo.systemui.statusbar.notification.settings.utils.VIvoNotificationSettingUtils";
     private static final String MTD_SETTING_UTILS = "isInLiveUpdateWhitelist";
@@ -68,9 +71,10 @@ final class IslandWhitelist {
     private static volatile Snapshot snapshot = Snapshot.DISABLED;
     private static final AtomicBoolean SUBSCRIBED = new AtomicBoolean(false);
 
-    private static final Set<ClassLoader> HOOKED_SYSTEM_SERVER = Collections.newSetFromMap(new WeakHashMap<>());
-    private static final Set<ClassLoader> HOOKED_PLUGIN = Collections.newSetFromMap(new WeakHashMap<>());
-    private static final Set<ClassLoader> HOOKED_SETTINGS = Collections.newSetFromMap(new WeakHashMap<>());
+    private static final Set<Method> HOOKED_SYSTEM_SERVER = new HashSet<>();
+    private static final Set<Method> HOOKED_PLUGIN = new HashSet<>();
+    private static final Set<Method> HOOKED_CONVERSION = new HashSet<>();
+    private static final Set<Method> HOOKED_SETTINGS = new HashSet<>();
 
     private IslandWhitelist() {
     }
@@ -165,7 +169,10 @@ final class IslandWhitelist {
 
     /** Hook 2：com.android.systemui 插件 ClassLoader 及 com.vivo.systemuiplugin（含 :island）。 */
     static void installPlugin(XposedModule module, ClassLoader cl) {
-        hookWhitelistMethod(module, cl, HOOKED_PLUGIN, "plugin", CLS_PLUGIN_HELPER, MTD_PLUGIN_HELPER);
+        hookLiveUpdateConversion(module, cl);
+        if (!hookWhitelistMethod(module, cl, HOOKED_PLUGIN, "plugin", CLS_PLUGIN_HELPER, MTD_PLUGIN_HELPER)) {
+            hookWhitelistMethod(module, cl, HOOKED_PLUGIN, "plugin-policy", CLS_PLUGIN_POLICY, MTD_PLUGIN_POLICY);
+        }
     }
 
     /** Hook 3：com.vivo.systemuiplugin 主进程，解锁系统「应用通知管理 → 显示实时活动」开关。 */
@@ -173,43 +180,114 @@ final class IslandWhitelist {
         hookWhitelistMethod(module, cl, HOOKED_SETTINGS, "settings", CLS_SETTING_UTILS, MTD_SETTING_UTILS);
     }
 
-    private static void hookWhitelistMethod(
+    /** 17.0.9.51 domestic conversion reads sCache directly, bypassing policy hooks.
+     * Run the original exactly once. Only supplement a false domestic result;
+     * never replace Set.contains, mutate sCache, or override overseas fallbacks.
+     * Resolve the exact signature and all gates before registering (fail closed).
+     */
+    private static void hookLiveUpdateConversion(XposedModule module, ClassLoader cl) {
+        hookLiveUpdateRecognition(module, cl,
+                "com.vivo.notification.template.v2.SuperXUtils", "shouldLiveUpdateConvertToIsland");
+        hookLiveUpdateRecognition(module, cl,
+                "com.vivo.notification.template.v2.SuperXTemplateUtils", "isLiveNotification");
+    }
+
+    // APK 17.0.9.51: both domestic branches use the same three gates before sCache.
+    // Share only the additive user policy; retain each original result and overseas fallback.
+    private static void hookLiveUpdateRecognition(XposedModule module, ClassLoader cl,
+                                                  String className, String methodName) {
+        if (module == null || cl == null) return;
+        try {
+            Class<?> sbn = Class.forName("android.service.notification.StatusBarNotification", false, cl);
+            Class<?> notification = Class.forName("android.app.Notification", false, cl);
+            Class<?> utils = Class.forName(className, false, cl);
+            Class<?> template = Class.forName("com.vivo.notification.template.v2.SuperXTemplateUtils", false, cl);
+            Class<?> build = Class.forName("android.os.FtBuild", false, cl);
+            Method convert = findMethod(utils, methodName, sbn);
+            Method overseas = findMethod(build, "isOverSeas");
+            Method custom = findMethod(template, "isPromotedCustomStyle", sbn);
+            Method promotable = findMethod(notification, "hasPromotableCharacteristics");
+            Method ongoing = findMethod(notification, "isPromotedOngoing");
+            Method getNotification = findMethod(sbn, "getNotification");
+            Method getPackage = findMethod(sbn, "getPackageName");
+            for (Method gate : new Method[]{convert, overseas, custom, promotable, ongoing}) {
+                if (gate == null || (gate.getReturnType() != boolean.class
+                        && gate.getReturnType() != Boolean.class)) return;
+            }
+            if (!Modifier.isStatic(convert.getModifiers()) || !Modifier.isStatic(overseas.getModifiers())
+                    || !Modifier.isStatic(custom.getModifiers()) || getNotification == null
+                    || getNotification.getReturnType() != notification || getPackage == null
+                    || getPackage.getReturnType() != String.class) return;
+            synchronized (HOOKED_CONVERSION) {
+                if (HOOKED_CONVERSION.contains(convert)) return;
+                module.hook(convert).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    // Keep original exceptions and non-false results, including boxed null, untouched.
+                    Object original = chain.proceed();
+                    if (!Boolean.FALSE.equals(original)) return original;
+                    try {
+                        Object item = chain.getArg(0);
+                        if (!sbn.isInstance(item)) return original;
+                        String pkg = (String) getPackage.invoke(item);
+                        if (!shouldAllow(pkg) || !Boolean.FALSE.equals(overseas.invoke(null))) return original;
+                        Object n = getNotification.invoke(item);
+                        if (notification.isInstance(n)
+                                && Boolean.TRUE.equals(promotable.invoke(n))
+                                && Boolean.TRUE.equals(custom.invoke(null, item))
+                                && Boolean.TRUE.equals(ongoing.invoke(n))) return Boolean.TRUE;
+                    } catch (Throwable ignored) {
+                        // Unknown ROM API or failing gate: retain the observed original result.
+                    }
+                    return original;
+                });
+                HOOKED_CONVERSION.add(convert);
+            }
+            info(module, "[IslandWhitelist] hook installed [plugin-live-recognition]: " + convert);
+        } catch (Throwable t) {
+            warn(module, "[IslandWhitelist] live recognition hook unavailable: " + methodName, t);
+        }
+    }
+
+    private static boolean hookWhitelistMethod(
             XposedModule module,
             ClassLoader cl,
-            Set<ClassLoader> hookedSet,
+            Set<Method> hookedSet,
             String role,
             String className,
             String methodName) {
-        if (module == null || cl == null) return;
-        synchronized (hookedSet) {
-            if (!hookedSet.add(cl)) return;
-        }
+        if (module == null || cl == null) return false;
         try {
             Class<?> cls = Class.forName(className, false, cl);
             Method m = findMethod(cls, methodName, String.class);
             if (m == null) {
                 warn(module, "[IslandWhitelist] method not found [" + role + "]: " + className + "." + methodName, null);
-                return;
+                return false;
             }
             Class<?> ret = m.getReturnType();
             if (ret != boolean.class && ret != Boolean.class) {
                 warn(module, "[IslandWhitelist] unexpected return type [" + role + "]: " + m, null);
-                return;
+                return false;
             }
-            module.hook(m).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-                try {
-                    Object a0 = chain.getArg(0);
-                    if (a0 instanceof String && shouldAllow((String) a0)) {
-                        return Boolean.TRUE;
+            // Commit only after successful registration; deduplicate delegated loaders by Method.
+            synchronized (hookedSet) {
+                if (hookedSet.contains(m)) return true;
+                module.hook(m).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    try {
+                        Object a0 = chain.getArg(0);
+                        if (a0 instanceof String && shouldAllow((String) a0)) {
+                            return Boolean.TRUE;
+                        }
+                    } catch (Throwable t) {
+                        // 兜底：异常时绝不影响原方法正常执行
                     }
-                } catch (Throwable t) {
-                    // 兜底：异常时绝不影响原方法正常执行
-                }
-                return chain.proceed();
-            });
+                    return chain.proceed();
+                });
+                hookedSet.add(m);
+            }
             info(module, "[IslandWhitelist] hook installed [" + role + "]: " + className + "." + methodName);
+            return true;
         } catch (Throwable t) {
             warn(module, "[IslandWhitelist] hook failed [" + role + "]: " + className + "." + methodName, t);
+            return false;
         }
     }
 

@@ -75,7 +75,7 @@ final class SettingsHook {
     private Field fItems, fItemObj, fVList, fItemView;
     private Method mCardStyle;
     private int layoutTile;
-    private volatile Object tile; // 单例：只靠引用比较识别
+    private volatile Object tile; // 当前实例的规范 Tile；重建后通过稳定标识识别旧入口
     private Field fAdapterList;
     private volatile WeakReference<Object> adapterRef; // 首页适配器 h0，用于实时增删入口
     private final Set<View> decorated = Collections.newSetFromMap(new WeakHashMap<>());
@@ -213,15 +213,13 @@ final class SettingsHook {
     }
 
     private boolean remove(Object list) throws Throwable {
-        Object currentTile = tile;
-        if (currentTile == null) return false;
         @SuppressWarnings("unchecked")
         List<Object> items = (List<Object>) fItems.get(list);
         if (items == null) return false;
         boolean changed = false;
         for (Iterator<Object> it = items.iterator(); it.hasNext(); ) {
             Object item = it.next();
-            if (item != null && fItemObj.get(item) == currentTile) {
+            if (item != null && isEntry(fItemObj.get(item))) {
                 it.remove();
                 changed = true;
             }
@@ -266,16 +264,38 @@ final class SettingsHook {
         }
     }
 
+    /** 不按标题匹配：主题重建可复制 Tile，必须同时校验类型、专用 id 和目标组件。 */
+    private boolean isEntry(Object candidate) throws Throwable {
+        if (candidate == null || !tileCls.isInstance(candidate)) return false;
+        if (candidate == tile) return true;
+        Object id = findField(tileCls, "n").get(candidate);
+        Object intent = findField(tileCls, "i").get(candidate);
+        return Integer.valueOf(TILE_ID).equals(id) && intent instanceof Intent
+                && new ComponentName(MODULE_PKG, MODULE_ACT)
+                        .equals(((Intent) intent).getComponent());
+    }
+
     private boolean inject(Object list) throws Throwable {
-        if ("0".equals(sysProp("persist.land.settings_entry", "1").trim())) return false;
+        if ("0".equals(sysProp("persist.land.settings_entry", "1").trim())) return remove(list);
         @SuppressWarnings("unchecked")
         List<Object> items = (List<Object>) fItems.get(list);
         if (items == null) return false;
         Object t = tile();
-        for (Object it : items) {
-            if (it != null && fItemObj.get(it) == t) return false;
+        // 已规范化时不修改列表、不触发额外刷新；否则只删除本列表中的模块入口。
+        int count = 0;
+        boolean canonicalFirst = false;
+        for (int i = 0; i < items.size(); i++) {
+            Object item = items.get(i);
+            if (item != null && isEntry(fItemObj.get(item))) {
+                count++;
+                if (i == 0 && fItemObj.get(item) == t) canonicalFirst = true;
+            }
         }
-        items.add(0, itemCtor.newInstance(t, layoutTile, Objects.hash(TITLE)));
+        if (count == 1 && canonicalFirst) return false;
+        // 先创建，避免构造失败后把已有入口删除。
+        Object entry = itemCtor.newInstance(t, layoutTile, Objects.hash(TITLE));
+        remove(list);
+        items.add(0, entry);
         return true;
     }
 

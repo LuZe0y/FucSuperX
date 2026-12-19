@@ -67,6 +67,8 @@ final class NcHeader {
     private final Map<View, Integer> availW = new WeakHashMap<>();        // header -> 时间可用宽度
     private record DateText(CharSequence original, String rendered) {}
     private final Map<TextView, DateText> dates = new WeakHashMap<>();
+    private record DateBounds(int lines, int pixels, TextUtils.TruncateAt ellipsis) {}
+    private final Map<TextView, DateBounds> dateBounds = new WeakHashMap<>();
     private Field fTopBlur;
     private final Map<View, Integer> blurWant = new WeakHashMap<>(); // top_blur_view -> 延长后的高度
     private int idHour, idLockDate;
@@ -123,7 +125,8 @@ final class NcHeader {
         module.hook(att).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object r = chain.proceed();
             View h = (View) chain.getThisObject();
-            track(h);
+            // The header can be reattached after its ancestors have changed.
+            synchronized (headers) { headers.put(h, null); }
             applyStyle(h);
             h.requestLayout();
             return r;
@@ -496,17 +499,49 @@ final class NcHeader {
         return p.measureText(sb.toString()) + c.getPaddingLeft() + c.getPaddingRight() + 1;
     }
 
+    // Preserve the original limit mode (lines vs pixels) and restore it on exit.
+    private void constrainDate(TextView t, boolean single) {
+        if (single) {
+            if (!dateBounds.containsKey(t)) {
+                dateBounds.put(t, new DateBounds(t.getMaxLines(), t.getMaxHeight(), t.getEllipsize()));
+            }
+            if (t.getMaxLines() != 1) t.setMaxLines(1);
+            if (t.getEllipsize() != TextUtils.TruncateAt.END) t.setEllipsize(TextUtils.TruncateAt.END);
+        } else {
+            DateBounds old = dateBounds.remove(t);
+            if (old == null) return;
+            if (t.getMaxLines() == 1) {
+                if (old.lines() >= 0) t.setMaxLines(old.lines());
+                else if (old.pixels() >= 0) t.setMaxHeight(old.pixels());
+            }
+            if (t.getEllipsize() == TextUtils.TruncateAt.END) t.setEllipsize(old.ellipsis());
+        }
+    }
+
+    private void checkDateBeforeMeasure(View h, TextView t) {
+        if (!dateOneLine || !portrait(h)) {
+            if (dateBounds.containsKey(t)) updateDateText(h, t);
+            return;
+        }
+        DateText saved = dates.get(t);
+        if (saved == null || !TextUtils.equals(t.getText(), saved.rendered())) updateDateText(h, t);
+        else constrainDate(t, true);
+    }
+
     private void updateDateText(View h, TextView t) {
-        if (!isNc(h)) return;
+        if (!isNc(h) && !dateBounds.containsKey(t)) return;
+        boolean single = active(h) && dateOneLine && portrait(h);
+        constrainDate(t, single);
         CharSequence current = t.getText();
         DateText previous = dates.get(t);
         CharSequence original = previous != null && TextUtils.equals(current, previous.rendered())
                 ? previous.original() : current;
         if (TextUtils.isEmpty(original)) return;
-        boolean single = active(h) && dateOneLine && portrait(h);
-        String rendered = single ? original.toString().replace('\n', ' ') : original.toString();
+        String rendered = original.toString();
+        if (single) rendered = rendered.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ')
+                .replace('\u2028', ' ').replace('\u2029', ' ');
         if (lunarDate) rendered += " · " + lunarToday();
-        if (TextUtils.equals(original, rendered)) {
+        if (!single && TextUtils.equals(original, rendered)) {
             dates.remove(t);
             if (!TextUtils.equals(current, original)) t.setText(original);
         } else {
@@ -753,6 +788,7 @@ final class NcHeader {
         sizeClock(h, (TextView) c, true); // 文字（如显秒）或宽度变了时重新适配，未变时不做任何事
         compact((TextView) c, metrics.containsKey(c)); // 字号变了行高跟着变
         c.measure(at, un);
+        if (d instanceof TextView date) checkDateBeforeMeasure(h, date);
         d.measure(at, un);
         int[] g = glyphs((TextView) c);
         int content = d.getMeasuredHeight() + (g == null ? c.getMeasuredHeight() : gap(h) + g[1] - g[0] + gap(h));

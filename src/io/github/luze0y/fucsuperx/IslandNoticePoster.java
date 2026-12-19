@@ -268,13 +268,16 @@ final class IslandNoticePoster {
         synchronized (HOOKED_SYSUI) {
             if (!HOOKED_SYSUI.add(cl)) return;
         }
-        IslandNoticeConfig.init();
-        if (LISTENER_REGISTERED.compareAndSet(false, true)) {
-            IslandNoticeConfig.addListener(IslandNoticePoster::onConfigChanged);
-        }
         try {
+            IslandNoticeConfig.init();
+            if (LISTENER_REGISTERED.compareAndSet(false, true)) {
+                IslandNoticeConfig.addListener(IslandNoticePoster::onConfigChanged);
+            }
             sysuiRef = new SysuiReflect(cl);
         } catch (Throwable t) {
+            synchronized (HOOKED_SYSUI) {
+                HOOKED_SYSUI.remove(cl);
+            }
             warn(module, "[IslandNotice] sysui reflect init failed", t);
             return;
         }

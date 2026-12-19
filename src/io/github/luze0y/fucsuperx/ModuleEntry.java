@@ -128,6 +128,14 @@ public class ModuleEntry extends XposedModule {
         if (SYSUI.equals(pkg) && SYSUI.equals(processName) && param.isFirstPackage()) {
             ClassLoader cl = param.getClassLoader();
             systemUiLoader = cl;
+            installPluginDexHook(); // Retry if every constructor registration failed earlier.
+            // Retry notification preflight for classes already visible to the ready loader.
+            // Keep unrelated view-module installation on its existing route.
+            try {
+                IslandWhitelist.installPlugin(this, cl);
+            } catch (Throwable t) {
+                error("island notification ready-loader install failed", t);
+            }
             try {
                 PanelBlurFps.install(this, cl);
             } catch (Throwable t) {
@@ -215,7 +223,6 @@ public class ModuleEntry extends XposedModule {
     /** 仅在 SystemUI 主进程监听 SystemUIPlugin 的 BaseDexClassLoader 创建。 */
     private synchronized void installPluginDexHook() {
         if (dexLoaderHooked) return;
-        dexLoaderHooked = true;
         int n = 0;
         for (Constructor<?> k : BaseDexClassLoader.class.getDeclaredConstructors()) {
             Class<?>[] ps = k.getParameterTypes();
@@ -235,6 +242,7 @@ public class ModuleEntry extends XposedModule {
                 warn("hook " + k + " failed", t);
             }
         }
+        dexLoaderHooked = n > 0;
         info("BaseDexClassLoader ctor hooks: " + n + " in " + processName);
     }
 
@@ -257,12 +265,28 @@ public class ModuleEntry extends XposedModule {
     }
 
     private synchronized void onPluginLoader(ClassLoader cl) {
-        if (cl == null || !hookedLoaders.add(cl)) return;
+        if (cl == null) return;
+        // Notification installers own their idempotency and retry failed preflights.
+        // Do not let the unrelated view-module loader gate suppress those retries.
         try {
             IslandWhitelist.installPlugin(this, cl);
         } catch (Throwable t) {
             error("island whitelist plugin install failed", t);
         }
+        if (SYSUI.equals(processName)) {
+            try {
+                IslandNoticePoster.install(this, cl);
+            } catch (Throwable t) {
+                error("island notice poster install failed", t);
+            }
+        } else if (isIslandProcess()) {
+            try {
+                IslandNoticeRenderer.install(this, cl);
+            } catch (Throwable t) {
+                error("island notice renderer install failed", t);
+            }
+        }
+        if (!hookedLoaders.add(cl)) return;
         if (SYSUI.equals(processName)) {
             if (systemGlass != null) {
                 try {
@@ -272,22 +296,12 @@ public class ModuleEntry extends XposedModule {
                 }
             }
             try {
-                IslandNoticePoster.install(this, cl);
-            } catch (Throwable t) {
-                error("island notice poster install failed", t);
-            }
-            try {
                 new NcHeader(this, systemUiLoader).install(cl);
             } catch (Throwable t) {
                 error("nc header install failed", t);
             }
         } else if (isIslandProcess()) {
             ensureIslandInstalled();
-            try {
-                IslandNoticeRenderer.install(this, cl);
-            } catch (Throwable t) {
-                error("island notice renderer install failed", t);
-            }
             if (islandGlass != null) {
                 try {
                     islandGlass.onPluginLoader(cl);

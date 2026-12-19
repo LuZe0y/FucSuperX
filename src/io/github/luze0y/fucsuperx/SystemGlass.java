@@ -282,6 +282,7 @@ final class SystemGlass {
             hook = new BgHook(t.bgClass, t.blurSet, t.scaleSet);
             bgHooks.add(hook);
         }
+        boolean blurInstalled = false, scaleInstalled = false;
         if (t.blurSet != null) {
             try {
                 t.blurSet.setAccessible(true);
@@ -295,6 +296,7 @@ final class SystemGlass {
                     if (k == 1f || raw <= 0f || Float.isNaN(raw)) return chain.proceed();
                     return chain.proceed(new Object[]{Math.min(1f, Math.max(raw * BG_BLUR_MIN, raw * k))});
                 });
+                blurInstalled = true;
                 Log.i(TAG, "system glass bg blur hook installed: " + t.bgClass.getName());
             } catch (Throwable e) {
                 Log.w(TAG, "system glass bg blur hook failed: " + t.bgClass.getName(), e);
@@ -320,10 +322,40 @@ final class SystemGlass {
                     }
                     return forceOne ? chain.proceed(new Object[]{1.0f}) : chain.proceed();
                 });
+                scaleInstalled = true;
                 Log.i(TAG, "system glass bg scale hook installed (noScale=" + bgNoScale
                         + ", cls=" + t.bgClass.getName() + ")");
             } catch (Throwable e) {
                 Log.w(TAG, "system glass bg scale hook failed: " + t.bgClass.getName(), e);
+            }
+        }
+        // Only open the caller path after both existing private setter hooks are registered.
+        if (blurInstalled && scaleInstalled) deoptBgCallers(t.bgClass);
+    }
+
+    // These exact callers invoke the private setters in the inspected host/plugin APKs.
+    // ART inlining is a candidate explanation, not an observed runtime root cause.
+    // Do not hook callers or rewrite their arguments: that would multiply blur twice.
+    private void deoptBgCallers(Class<?> cls) {
+        String name = cls.getName();
+        boolean host = name.equals("com.vivo.systemui.statusbar.panel.background.VivoDynamicBlurBg");
+        boolean plugin = name.equals("com.vivo.systemuiplugin.systemui.statusbar.panel.background.VivoDynamicBlurBg");
+        if (!host && !plugin) return;
+        String[] callers = plugin
+                ? new String[]{"updateBgViewAlpha", "updateBgViewHeight"}
+                : new String[]{"updateBgViewAlpha"};
+        for (String caller : callers) {
+            try {
+                // Declared only: never deopt an inherited or unrelated fallback method.
+                Method m = cls.getDeclaredMethod(caller, float.class);
+                int flags = m.getModifiers();
+                if (m.getReturnType() != void.class || Modifier.isStatic(flags)
+                        || Modifier.isAbstract(flags) || Modifier.isNative(flags)) continue;
+                boolean ok = module.deoptimize(m);
+                Log.i(TAG, "BG_CALLER_DEOPT " + name + "#" + caller + "(F)V result=" + ok);
+            } catch (Throwable e) {
+                // A missing caller/unsupported ART operation must not abort other installation.
+                Log.w(TAG, "BG_CALLER_DEOPT failed " + name + "#" + caller, e);
             }
         }
     }

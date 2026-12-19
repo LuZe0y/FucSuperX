@@ -6,10 +6,10 @@ import android.util.Log;
 import android.view.View;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +32,7 @@ import org.luckypray.dexkit.result.MethodDataList;
  */
 final class SystemUiDex {
     private static final String TAG = "FucSuperX";
-    private static final int QUERY_VER = 1;
+    private static final int QUERY_VER = 2;
     private static final String CACHE = "fucsuperx_dexkit_systemui.properties";
     private static final String SYS_PKG = "com.android.systemui";
     private static final String PLUGIN_PKG = "com.vivo.systemuiplugin";
@@ -40,8 +40,9 @@ final class SystemUiDex {
             "com.vivo.systemui.statusbar.panel.background.VivoDynamicBlurBg";
     private static final String PLUGIN_BG =
             "com.vivo.systemuiplugin.systemui.statusbar.panel.background.VivoDynamicBlurBg";
-    private static final Map<ClassLoader, Targets> MEMORY =
-            Collections.synchronizedMap(new WeakHashMap<>());
+    // Neither keys nor values retain a target ClassLoader strongly.
+    private static final Map<ClassLoader, Map<Boolean, WeakReference<Targets>>> MEMORY =
+            new WeakHashMap<>();
 
     private SystemUiDex() {
     }
@@ -52,18 +53,27 @@ final class SystemUiDex {
         Method scaleSet;
 
         boolean complete() {
-            return bgClass != null && blurSet != null && scaleSet != null;
+            return bgClass != null && valid(blurSet) && valid(scaleSet)
+                    && blurSet.getDeclaringClass().isAssignableFrom(bgClass)
+                    && scaleSet.getDeclaringClass().isAssignableFrom(bgClass)
+                    && !blurSet.equals(scaleSet);
         }
     }
 
     static Targets resolve(XposedModule module, ClassLoader cl, ApplicationInfo ai, boolean plugin) {
-        Targets cached = MEMORY.get(cl);
-        if (cached != null) return cached;
         synchronized (SystemUiDex.class) {
-            cached = MEMORY.get(cl);
-            if (cached != null) return cached;
+            Map<Boolean, WeakReference<Targets>> roles = MEMORY.get(cl);
+            WeakReference<Targets> ref = roles == null ? null : roles.get(plugin);
+            Targets cached = ref == null ? null : ref.get();
+            if (cached != null && cached.complete()) return cached;
             Targets t = resolveLocked(module, cl, ai, plugin);
-            MEMORY.put(cl, t);
+            if (t.complete()) {
+                if (roles == null) {
+                    roles = new java.util.HashMap<>();
+                    MEMORY.put(cl, roles);
+                }
+                roles.put(plugin, new WeakReference<>(t));
+            }
             return t;
         }
     }
@@ -72,12 +82,14 @@ final class SystemUiDex {
         Targets t = new Targets();
         direct(cl, plugin, t);
         if (t.complete()) return t;
-        ApplicationInfo info = ai != null ? ai : packageInfo(plugin ? PLUGIN_PKG : SYS_PKG);
+        String role = plugin ? PLUGIN_PKG : SYS_PKG;
+        ApplicationInfo info = ai != null && role.equals(ai.packageName) ? ai : packageInfo(role);
         File cache = DexKitSupport.cacheFile(info, CACHE);
         String key = DexKitSupport.apkKey(info, QUERY_VER);
         if (cache != null && !key.isEmpty()) {
             Properties p = DexKitSupport.readCache(cache);
-            if (key.equals(p.getProperty("key")) && loadCache(p, cl, t) && t.complete()) {
+            if (key.equals(p.getProperty("key")) && role.equals(p.getProperty("role"))
+                    && !oppositeRole(p.getProperty("cls"), plugin) && loadCache(p, cl, t) && t.complete()) {
                 Log.i(TAG, "systemui dexkit cache hit");
                 return t;
             }
@@ -85,7 +97,12 @@ final class SystemUiDex {
         DexKitBridge bridge = null;
         try {
             bridge = DexKitSupport.open(module, info);
-            dexkit(bridge, cl, t);
+            Targets resolved = new Targets();
+            resolved.bgClass = t.bgClass;
+            resolved.blurSet = t.blurSet;
+            resolved.scaleSet = t.scaleSet;
+            dexkit(bridge, cl, resolved);
+            if (resolved.bgClass != null && !oppositeRole(resolved.bgClass.getName(), plugin)) t = resolved;
         } catch (Throwable e) {
             Log.w(TAG, "systemui dexkit unavailable: " + e);
         } finally {
@@ -103,6 +120,7 @@ final class SystemUiDex {
                 Properties out = new Properties();
                 saveCache(out, t);
                 out.setProperty("key", key);
+                out.setProperty("role", role);
                 DexKitSupport.writeCache(cache, out);
             }
         }
@@ -111,16 +129,7 @@ final class SystemUiDex {
 
     private static void direct(ClassLoader cl, boolean plugin, Targets t) {
         if (t.bgClass == null) {
-            String[] names = plugin
-                    ? new String[]{PLUGIN_BG, SYS_BG}
-                    : new String[]{SYS_BG, PLUGIN_BG};
-            for (String n : names) {
-                Class<?> c = loadClass(cl, n);
-                if (c != null) {
-                    t.bgClass = c;
-                    break;
-                }
-            }
+            t.bgClass = loadClass(cl, plugin ? PLUGIN_BG : SYS_BG);
         }
         if (t.bgClass == null) return;
         if (!valid(t.blurSet)) {
@@ -306,28 +315,26 @@ final class SystemUiDex {
         }
     }
 
+    private static boolean oppositeRole(String name, boolean plugin) {
+        return (plugin ? SYS_BG : PLUGIN_BG).equals(name);
+    }
+
     private static boolean loadCache(Properties p, ClassLoader cl, Targets t) {
         try {
-            String clsName = t.bgClass != null ? t.bgClass.getName() : p.getProperty("cls");
+            String clsName = p.getProperty("cls");
             if (clsName == null || clsName.isEmpty()) return false;
-            if (t.bgClass == null) {
-                t.bgClass = loadClass(cl, clsName);
-                if (t.bgClass == null) return false;
-            }
-            if (!valid(t.blurSet)) {
-                String name = p.getProperty("blur");
-                if (name != null && !name.isEmpty()) {
-                    Method m = findMethod(t.bgClass, name, float.class);
-                    if (valid(m)) t.blurSet = m;
-                }
-            }
-            if (!valid(t.scaleSet)) {
-                String name = p.getProperty("scale");
-                if (name != null && !name.isEmpty()) {
-                    Method m = findMethod(t.bgClass, name, float.class);
-                    if (valid(m)) t.scaleSet = m;
-                }
-            }
+            if (t.bgClass != null && !clsName.equals(t.bgClass.getName())) return false;
+            Targets candidate = new Targets();
+            candidate.bgClass = loadClass(cl, clsName);
+            if (candidate.bgClass == null) return false;
+            String blur = p.getProperty("blur"), scale = p.getProperty("scale");
+            if (blur == null || scale == null) return false;
+            candidate.blurSet = findMethod(candidate.bgClass, blur, float.class);
+            candidate.scaleSet = findMethod(candidate.bgClass, scale, float.class);
+            if (!candidate.complete()) return false;
+            t.bgClass = candidate.bgClass;
+            t.blurSet = candidate.blurSet;
+            t.scaleSet = candidate.scaleSet;
             return true;
         } catch (Throwable ignored) {
             return false;

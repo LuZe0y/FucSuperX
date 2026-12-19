@@ -259,6 +259,9 @@ final class IslandNoticeRenderer {
         try {
             islandRef = new IslandReflect(cl);
         } catch (Throwable t) {
+            synchronized (HOOKED_ISLAND) {
+                HOOKED_ISLAND.remove(cl);
+            }
             warn(module, "[IslandNotice] island reflect init failed", t);
             return;
         }
