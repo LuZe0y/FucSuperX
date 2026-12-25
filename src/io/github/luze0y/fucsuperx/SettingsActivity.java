@@ -50,8 +50,9 @@ public class SettingsActivity extends Activity {
     private static final PathInterpolator EASE_SWITCH = new PathInterpolator(0.2f, 0f, 0.1f, 1f);
 
     static final String EXTRA_PAGE = "page", PAGE_ISLAND = "island", PAGE_ISLAND_WL = "island_wl",
-            PAGE_ISLAND_NOTI = "island_noti", PAGE_SYSGLASS = "sysglass", PAGE_NC = "nc", PAGE_SB = "sb", PAGE_COPY = "copy";
-    private boolean dark, island, islandWl, islandNoti, sysglass, nc, sb, copy;
+            PAGE_ISLAND_NOTI = "island_noti", PAGE_SYSGLASS = "sysglass", PAGE_NC = "nc", PAGE_SB = "sb",
+            PAGE_RECENTS = "recents", PAGE_COPY = "copy";
+    private boolean dark, island, islandWl, islandNoti, sysglass, nc, sb, recents, copy;
     private int cBg, cCard, cTitle, cSummary, cHeading, cDivider, cAccent, cDanger, cTrackOff, cRingOff, cPress, cChevron, cCircle, cIcon;
 
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -61,8 +62,9 @@ public class SettingsActivity extends Activity {
     private FrameLayout frame;
     private LinearLayout root;
     private ScrollView scroll;
-    private FrameLayout bar;
+    private SettingsStatusBarController.HeaderLayout bar;
     private View backBtn;
+    private SettingsStatusBarController statusBarProtection;
     private StatusBarPage statusBarPage;
     private IslandPage islandPage;
     private IslandWhitelistPage islandWhitelistPage;
@@ -95,13 +97,14 @@ public class SettingsActivity extends Activity {
         w.getDecorView().setBackgroundColor(cBg);
         WindowInsetsController ic = w.getInsetsController();
         if (ic != null) {
-            int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            int light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             ic.setSystemBarsAppearance(dark ? 0 : light, light);
         }
+        if (statusBarProtection != null) statusBarProtection.setTheme(dark);
     }
 
     private boolean isMainPage() {
-        return !island && !islandWl && !islandNoti && !sysglass && !nc && !sb && !copy;
+        return !island && !islandWl && !islandNoti && !sysglass && !nc && !sb && !recents && !copy;
     }
 
     @Override
@@ -116,12 +119,14 @@ public class SettingsActivity extends Activity {
         sysglass = PAGE_SYSGLASS.equals(page);
         nc = PAGE_NC.equals(page);
         sb = PAGE_SB.equals(page);
+        recents = PAGE_RECENTS.equals(page);
         copy = PAGE_COPY.equals(page);
         Window w = getWindow();
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setNavigationBarColor(Color.TRANSPARENT);
         w.setDecorFitsSystemWindows(false);
         w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        statusBarProtection = new SettingsStatusBarController(this, () -> !openDialogs.isEmpty());
         applyThemeChrome();
         syncLanguage();
         // 等 LSPosed 服务绑定后再构建（读到远程偏好里的值）；800ms 内未绑定则显示激活指引，绑定后自动重建
@@ -243,6 +248,36 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (statusBarProtection != null) statusBarProtection.setResumed(true);
+    }
+
+    @Override
+    protected void onPause() {
+        if (statusBarProtection != null) statusBarProtection.setResumed(false);
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (statusBarProtection != null) statusBarProtection.setFocused(hasFocus);
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (statusBarProtection != null) statusBarProtection.interact();
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (statusBarProtection != null) statusBarProtection.onTouch(event.getActionMasked());
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         applyThemeChrome();
@@ -271,6 +306,7 @@ public class SettingsActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (statusBarProtection != null) statusBarProtection.destroy();
         Prop.removeListener(prefsBoundCb);
         mainHandler.removeCallbacksAndMessages(null);
         if (islandWhitelistPage != null) {
@@ -316,21 +352,25 @@ public class SettingsActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> statusBarProtection.onScroll(y));
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(root);
         frame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
 
         buildBar();
+        statusBarProtection.attach(frame, bar);
         FrameLayout barRef = bar;
         LinearLayout rootRef = root;
         frame.setOnApplyWindowInsetsListener((v, in) -> {
             android.graphics.Insets s = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            int top = in.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
+            statusBarProtection.onInsets(in, top);
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) barRef.getLayoutParams();
-            lp.height = s.top + dp(64);
+            lp.height = top + dp(64);
             barRef.setLayoutParams(lp);
-            barRef.setPadding(0, s.top, 0, 0);
-            rootRef.setPadding(0, s.top + dp(64) + dp(8), 0, s.bottom + dp(28));
+            barRef.setPadding(0, top, 0, 0);
+            rootRef.setPadding(0, top + dp(64) + dp(8), 0, s.bottom + dp(28));
             return WindowInsets.CONSUMED;
         });
         setContentView(frame);
@@ -342,6 +382,7 @@ public class SettingsActivity extends Activity {
         else if (sysglass) buildSysGlass();
         else if (nc) buildNc();
         else if (sb) buildSb();
+        else if (recents) buildRecents();
         else if (copy) buildCopy();
         else buildMain();
     }
@@ -358,6 +399,8 @@ public class SettingsActivity extends Activity {
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_NC)));
         c.link(I18n.t("状态栏"), I18n.t("图标样式、读数与玻璃背景"), () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_SB)));
+        c.link(I18n.t("多任务"), I18n.t("卡片圆角与清除栏"), () ->
+                startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_RECENTS)));
         c.link(I18n.t("抄作业"), I18n.t("分享码导入导出与本地备份"), () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_COPY)));
 
@@ -376,6 +419,30 @@ public class SettingsActivity extends Activity {
         footer(I18n.t("参数修改即时生效，无需 root（重启系统界面除外）。"));
     }
 
+    /** 多任务二级页：沿用上一版配置键，保留用户已经保存的开关与圆角值。 */
+    private void buildRecents() {
+        heading(I18n.t("多任务"), false);
+        Card c = card();
+        c.toggle(I18n.t("隐藏清除栏"), I18n.t("隐藏多任务界面底部的清除栏"), RecentsConfig.HIDE_CLEAR, "1");
+        final Card[] cornerRef = new Card[1];
+        c.toggle(I18n.t("卡片大圆角"), I18n.t("自定义多任务卡片与缩略图的圆角"), RecentsConfig.CORNER_ON, "1",
+                enabled -> {
+                    if (cornerRef[0] != null) cornerRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
+                });
+        Card corner = c.group();
+        cornerRef[0] = corner;
+        TextView cornerMode = valueText();
+        cornerMode.setText(I18n.t("自定义"));
+        corner.row(I18n.t("卡片圆角方式"), null, cornerMode, null);
+        Card customCorner = corner.group();
+        customCorner.setPadding(dp(14), 0, 0, 0);
+        customCorner.slider(I18n.t("卡片圆角大小"), I18n.t("范围 0–80dp，默认 34dp"),
+                RecentsConfig.CORNER_RADIUS, String.valueOf(RecentsConfig.DEFAULT_RADIUS),
+                0f, RecentsConfig.MAX_RADIUS, 1f, false, 0, "dp");
+        corner.setVisibility(flag(RecentsConfig.CORNER_ON, "1") ? View.VISIBLE : View.GONE);
+        footer(I18n.t("点按滑块右侧数值可恢复默认，修改即时生效。"));
+    }
+
     /** 重启系统界面前确认：状态栏、通知中心等会短暂消失。 */
     private void confirmRestartSysui() {
         new DialogBuilder()
@@ -387,8 +454,7 @@ public class SettingsActivity extends Activity {
     }
 
     /**
-     * 经 su 结束 SystemUI 进程，由系统自动拉起。没有 su、被拒绝或超时未授权时弹窗提醒授权。
-     * 返回码：0 成功；14 找不到 SystemUI 进程；其他（含 su 拒绝、非 root 身份）按未授权处理。
+     * 经 su 结束 SystemUI 进程，由系统自动拉起；失败原因分别提示，避免把命令错误误报为授权丢失。
      */
     private void restartSysui() {
         new Thread(() -> {
@@ -397,17 +463,31 @@ public class SettingsActivity extends Activity {
             try {
                 p = Runtime.getRuntime().exec(new String[]{"su", "-c",
                         "[ \"$(id -u)\" = 0 ] || exit 13; P=$(pidof com.android.systemui) || exit 14; kill -9 $P"});
-                r = p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS) ? p.exitValue() : -1; // 等用户在 root 管理器里点授权
-            } catch (Throwable t) {
-                r = -2; // 没有 su
+                if (p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) r = p.exitValue();
+                else {
+                    p.destroyForcibly();
+                    r = -1; // root 管理器没有在等待期限内返回
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                r = -3;
+            } catch (java.io.IOException | SecurityException e) {
+                r = -2; // su 无法启动，不能据此判断管理器是否清除了授权
             } finally {
                 if (p != null) p.destroy();
             }
             final int code = r;
             runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed() || code == 0) return; // 成功时系统界面正在重启，toast 显示不出来
-                if (code == 14) toast(I18n.t("未找到系统界面进程"));
-                else rootDenied();
+                if (isFinishing() || isDestroyed()) return;
+                switch (SysuiRestartResult.fromExitCode(code)) {
+                    case SUCCESS -> { } // 成功时系统界面正在重启，toast 显示不出来
+                    case ROOT_REQUIRED -> rootDenied();
+                    case PROCESS_NOT_FOUND -> toast(I18n.t("未找到系统界面进程"));
+                    case TIMEOUT -> toast(I18n.t("等待 root 命令超时，未能确认授权结果，请重试。"));
+                    case SU_UNAVAILABLE -> toast(I18n.t("无法启动 su，请确认 root 管理器已安装。"));
+                    case INTERRUPTED -> toast(I18n.t("等待 root 命令时被中断，未能确认重启结果。"));
+                    case COMMAND_FAILED -> toast(I18n.f("系统界面重启命令失败（退出码 %d），请在 root 管理器中检查授权。", code));
+                }
             });
         }, "restart-sysui").start();
     }
@@ -714,7 +794,7 @@ public class SettingsActivity extends Activity {
                 bitmap.recycle();
             }
             saved = Prop.edit(e -> e.putString("nc_background_image", id)
-                    .putString("nc_background_mode", NcBackgroundImage.CUSTOM));
+                    .putString(Prop.target(NcBackgroundImage.MODE), NcBackgroundImage.CUSTOM));
             return saved;
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "nc background import failed", e);
@@ -730,7 +810,7 @@ public class SettingsActivity extends Activity {
         String file = NcBackgroundImage.file(Prop.get(NcBackgroundImage.IMAGE, ""));
         io.github.libxposed.service.XposedService service = Prop.service();
         if (service == null || !Prop.edit(e -> e.remove("nc_background_image")
-                .putString("nc_background_mode", NcBackgroundImage.SYSTEM))) {
+                .putString(Prop.target(NcBackgroundImage.MODE), NcBackgroundImage.SYSTEM))) {
             toast(I18n.t(WRITE_FAIL));
             return;
         }
@@ -867,7 +947,7 @@ public class SettingsActivity extends Activity {
         if (!Prop.using(sec)) return false;
         heading(I18n.t("抄作业"), false);
         Card c = card();
-        c.link(I18n.t("正在使用参数包"), I18n.t("本页修改将存入参数包（总开关除外），点击管理"), () ->
+        c.link(I18n.t("正在使用参数包"), I18n.t("本页可分享的功能开关与参数将存入参数包，点击管理"), () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_COPY)));
         return true;
     }
@@ -885,7 +965,7 @@ public class SettingsActivity extends Activity {
     private void buildCopy() {
         heading(I18n.t("分享"), false);
         Card c = card();
-        c.link(I18n.t("导出参数包"), I18n.t("复制当前全部参数的分享码"), this::exportPack);
+        c.link(I18n.t("导出参数包"), I18n.t("复制当前全部可分享功能参数的分享码"), this::exportPack);
         c.link(I18n.t("导入参数包"), I18n.t("自动读取剪贴板，也可手动粘贴"), this::importPack);
 
         heading(I18n.t("当前参数包"), true);
@@ -900,7 +980,7 @@ public class SettingsActivity extends Activity {
             final String sec = Pack.SECTIONS[i];
             if (cnt[i] == 0 && !Prop.using(sec)) continue;
             c.toggle(I18n.t(Pack.NAMES[i]), cnt[i] > 0 ? I18n.f("%d 项参数", cnt[i]) : I18n.t("当前包不含此分组"),
-                    () -> Prop.using(sec), on -> on ? Prop.setUsing(sec) : stopUsing(sec));
+                    () -> Prop.using(sec), on -> on ? startUsing(sec) : stopUsing(sec));
         }
         if (loaded) c.dangerLink(I18n.t("清除参数包"), I18n.t("移除参数包并关闭以上开关"), this::clearPack);
 
@@ -924,13 +1004,14 @@ public class SettingsActivity extends Activity {
                     withChevron(tag), v -> backupMenu(b));
         }
         footer(I18n.t("开启参数包时，功能页修改仅存入参数包，不影响个人设置。关闭或清除后恢复为默认参数包（若已设置）或个人设置。备份仅存本机。"));
+        footer(I18n.t("包含各功能开关、Dock、小组件颜色与应用列表。多任务、中轴微调、语言、诊断、系统更新策略和设置入口保留本机设置；图片文件不会写入分享码或本地参数备份，自选背景使用本机已选图片。"));
     }
 
     private int[] packCounts() {
         int[] n = new int[Pack.SECTIONS.length];
         for (int i = 0; i < Pack.SECTIONS.length; i++)
             for (String[] kd : Pack.KEYS[i])
-                if (!kd[0].isEmpty() && !Prop.get("persist.land." + Pack.PK + kd[0], "").isEmpty()) n[i]++;
+                if (!kd[0].isEmpty() && Prop.has("persist.land." + Pack.PK + kd[0])) n[i]++;
         return n;
     }
 
@@ -1053,6 +1134,9 @@ public class SettingsActivity extends Activity {
         StringBuilder msg = new StringBuilder();
         msg.append(p.changed == 0 ? I18n.t("全部为默认参数") : I18n.f("含 %d 项自定义改动，其余为默认", p.changed));
         if (p.skipped > 0) msg.append('\n').append(I18n.f("已忽略 %d 项不兼容参数", p.skipped));
+        if (NcBackgroundImage.CUSTOM.equals(p.values.get("nc_background_mode"))) {
+            msg.append('\n').append(I18n.t("自选背景使用本机已选图片；此参数包不含图片，未选图片时使用系统默认。"));
+        }
         msg.append("\n\n").append(I18n.t("「导入并使用」会替换当前参数包，「存为备份」仅保存不生效。"));
         new DialogBuilder()
                 .setTitle(I18n.t("导入参数包"))
@@ -1069,9 +1153,20 @@ public class SettingsActivity extends Activity {
             toast(I18n.t(WRITE_FAIL));
             return;
         }
+        ensurePackScope("island");
         ui().edit().putString(K_PACK_NAME, name).apply();
         toast(I18n.f("已启用「%s」", name));
         rebuild();
+    }
+
+    private void ensurePackScope(String sec) {
+        if ("island".equals(sec) && flag(IslandWhitelist.PROP_ON, "0")) ensureSystemFrameworkScope();
+    }
+
+    private boolean startUsing(String sec) {
+        if (!Prop.setUsing(sec)) return false;
+        ensurePackScope(sec);
+        return true;
     }
 
     /** 关闭某分组的参数包：设置了默认参数包（且包含这部分）时用它的参数覆盖自己的设置。 */
@@ -1081,6 +1176,7 @@ public class SettingsActivity extends Activity {
         int i = java.util.Arrays.asList(Pack.SECTIONS).indexOf(sec);
         boolean apply = p != null && i >= 0 && p.counts[i] > 0;
         if (!Prop.stopUsing(sec, apply ? p.values : null)) return false;
+        ensurePackScope(sec);
         if (apply) toast(I18n.f("已恢复默认参数包「%s」", def.name));
         return true;
     }
@@ -1099,6 +1195,7 @@ public class SettingsActivity extends Activity {
                     if (!Prop.clearPack(p == null ? null : p.values)) {
                         toast(I18n.t(WRITE_FAIL));
                     } else {
+                        ensurePackScope("island");
                         ui().edit().remove(K_PACK_NAME).apply();
                         toast(I18n.t("已清除参数包"));
                     }
@@ -1324,7 +1421,7 @@ public class SettingsActivity extends Activity {
     // ---------------- 顶栏 ----------------
 
     private void buildBar() {
-        bar = new FrameLayout(this);
+        bar = new SettingsStatusBarController.HeaderLayout(this);
         frame.addView(bar, new FrameLayout.LayoutParams(-1, dp(88), Gravity.TOP));
 
         // 返回键：38dp 圆形，左 20dp，垂直居中
@@ -1363,6 +1460,7 @@ public class SettingsActivity extends Activity {
                 : sysglass ? I18n.t("系统液态玻璃")
                 : nc ? I18n.t("通知中心")
                 : sb ? I18n.t("状态栏")
+                : recents ? I18n.t("多任务")
                 : copy ? I18n.t("抄作业")
                 : "FucSuperX";
         TextView title = text(barTitle, 18, cTitle, true);
@@ -2659,6 +2757,7 @@ public class SettingsActivity extends Activity {
             android.view.ViewGroup decor = (android.view.ViewGroup) getWindow().getDecorView();
             decor.addView(root, new FrameLayout.LayoutParams(-1, -1));
             openDialogs.add(this);
+            statusBarProtection.interact();
             root.requestApplyInsets();
             scrim.setAlpha(0f);
             scrim.animate().alpha(1f).setDuration(250).start();
@@ -2691,6 +2790,7 @@ public class SettingsActivity extends Activity {
             if (!shown || gone) return;
             gone = true;
             openDialogs.remove(this);
+            statusBarProtection.interact();
             if (edit != null) {
                 android.view.inputmethod.InputMethodManager imm =
                         getSystemService(android.view.inputmethod.InputMethodManager.class);
@@ -3023,24 +3123,7 @@ public class SettingsActivity extends Activity {
 
     /** 比较 "v3.2" / "3.10" 这类版本号。 */
     static int cmpVer(String a, String b) {
-        String sa = a == null ? "" : a.replaceAll("[^0-9.]", "");
-        String sb = b == null ? "" : b.replaceAll("[^0-9.]", "");
-        String[] x = sa.split("\\."), y = sb.split("\\.");
-        for (int i = 0; i < Math.max(x.length, y.length); i++) {
-            long p = parseVerPart(i < x.length ? x[i] : "");
-            long q = parseVerPart(i < y.length ? y[i] : "");
-            if (p != q) return Long.compare(p, q);
-        }
-        return 0;
-    }
-
-    private static long parseVerPart(String s) {
-        if (s == null || s.isEmpty()) return 0;
-        try {
-            return Long.parseLong(s);
-        } catch (NumberFormatException e) {
-            return 0;
-        }
+        return Versioning.compare(a, b);
     }
 
     private static String httpGet(String url, int timeout) throws java.io.IOException {
@@ -3396,7 +3479,7 @@ public class SettingsActivity extends Activity {
                     for (String[] kd : sec)
                         if (!kd[0].isEmpty()) e.remove(Pack.PK + kd[0]);
                 for (java.util.Map.Entry<String, String> x : vals.entrySet()) {
-                    if (Pack.section(x.getKey()) != null && Pack.validValue(x.getValue()))
+                    if (Pack.section(x.getKey()) != null && Pack.validValue(x.getKey(), x.getValue()))
                         e.putString(Pack.PK + x.getKey(), x.getValue());
                 }
                 for (String s : enable) e.putString("copy_" + s, "1");
@@ -3433,7 +3516,7 @@ public class SettingsActivity extends Activity {
                 for (String[] kd : Pack.KEYS[i]) {
                     if (kd[0].isEmpty()) continue;
                     String v = base.get(kd[0]);
-                    if (Pack.validValue(v)) e.putString(kd[0], v);
+                    if (Pack.validValue(kd[0], v)) e.putString(kd[0], v);
                 }
             }
         }
@@ -3465,8 +3548,11 @@ public class SettingsActivity extends Activity {
         static String get(String key, String def) {
             String k = rk(key), sec = Pack.section(k);
             if (sec != null && using(sec)) {
-                String v = raw(PREFIX + Pack.PK + k, "");
-                if (!v.isEmpty()) return v;
+                String packed = PREFIX + Pack.PK + k;
+                if (has(packed)) {
+                    String v = raw(packed, "");
+                    if (!v.isEmpty() || Pack.allowsEmpty(k)) return v;
+                }
             }
             return raw(key, def);
         }
@@ -3495,9 +3581,11 @@ public class SettingsActivity extends Activity {
 
         static boolean set(String key, String value) {
             if (key == null || value == null || !key.matches("persist\\.land\\.[a-z_]+")) return false;
-            boolean plainValue = value.matches("[A-Za-z0-9._-]{1,32}");
-            boolean hexColor = value.matches("#[0-9A-Fa-f]{6}");
-            if (!plainValue && !hexColor) return false;
+            if (Pack.section(rk(key)) != null) {
+                if (!Pack.validValue(rk(key), value)) return false;
+            } else if (!value.matches("[A-Za-z0-9._-]{1,32}") && !value.matches("#[0-9A-Fa-f]{6}")) {
+                return false;
+            }
             android.content.SharedPreferences p = prefs;
             if (p != null) {
                 try {
@@ -3513,7 +3601,9 @@ public class SettingsActivity extends Activity {
         /** 写入长字符串或列表值（如逗号分隔的白名单包名列表，可为空串），同步提交便于返回上一页立即读取。 */
         static boolean setRaw(String key, String value) {
             if (key == null || value == null || !key.matches("persist\\.land\\.[a-z_]+")) return false;
-            return edit(e -> e.putString(rk(key), value));
+            String k = rk(key);
+            if (Pack.section(k) != null && !Pack.validValue(k, value)) return false;
+            return edit(e -> e.putString(target(key), value));
         }
     }
 }

@@ -13,7 +13,7 @@ import io.github.libxposed.api.XposedInterface;
  *
  * 「抄作业」：copy_<分组>=1 时，该分组可分享的键（见 Pack）优先取参数包里的 pk_<键>，包里没有再取用户自己的值。
  * 同一分组 120ms 内的多次变化（导入参数包、恢复默认参数包等一次改很多键）节流：首个立即通知，
- * 其余合并为一次代表键通知（各模块按键名前缀过滤订阅，收到任一键都会整体重新读取）。
+ * 其余合并后通知该分组涉及的全部配置域，确保桌面、小组件、通知背景等订阅者都能重读。
  */
 final class Conf {
     static final String GROUP = "config";
@@ -43,8 +43,8 @@ final class Conf {
             String key = k, sec;
             if (k.startsWith("copy_")) {
                 sec = k.substring(5);
-                key = Pack.trigger(sec);
-                if (key == null) return;
+                if (Pack.triggers(sec).isEmpty()) return;
+                key = null; // A group switch must notify every subscriber in the group.
             } else {
                 if (k.startsWith(Pack.PK)) key = k.substring(Pack.PK.length());
                 sec = Pack.section(key);
@@ -72,18 +72,23 @@ final class Conf {
         }
     }
 
+    private static void dispatchSection(String sec) {
+        for (String key : Pack.triggers(sec)) dispatch(key);
+    }
+
     private static final long WINDOW = 120;
     private static final java.util.Map<String, Long> LAST = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.Set<String> PENDING = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static volatile android.os.Handler main;
 
-    /** 按分组节流：窗口外的变化立即通知；窗口内的合并为窗口结束时一次代表键通知（在主线程）。 */
+    /** 按分组节流：窗口外立即通知；窗口内合并后在主线程通知分组涉及的全部配置域。 */
     private static void throttle(String sec, String key) {
         long now = android.os.SystemClock.uptimeMillis();
         Long last = LAST.get(sec);
         if (last == null || now - last >= WINDOW) {
             LAST.put(sec, now);
-            dispatch(key);
+            if (key == null) dispatchSection(sec);
+            else dispatch(key);
             return;
         }
         if (!PENDING.add(sec)) return;
@@ -93,7 +98,7 @@ final class Conf {
             if (ml == null) {
                 LAST.put(sec, now);
                 PENDING.remove(sec);
-                dispatch(key);
+                dispatchSection(sec);
                 return;
             }
             main = h = new android.os.Handler(ml);
@@ -101,15 +106,14 @@ final class Conf {
         h.postDelayed(() -> {
             LAST.put(sec, android.os.SystemClock.uptimeMillis());
             PENDING.remove(sec);
-            String trig = Pack.trigger(sec);
-            if (trig != null) dispatch(trig);
+            dispatchSection(sec);
         }, Math.max(1, last + WINDOW - now));
     }
 
     private static final java.util.List<java.util.function.Consumer<String>> SUBS =
             new java.util.concurrent.CopyOnWriteArrayList<>();
 
-    /** 订阅配置变更（参数为去掉 persist.land. 前缀的键名），在 Binder 线程回调。 */
+    /** 订阅配置变更（键名去掉 persist.land.）；即时通知沿用来源线程，合并通知在主线程回调。 */
     static void subscribe(java.util.function.Consumer<String> c) {
         SUBS.add(c);
     }
@@ -126,7 +130,7 @@ final class Conf {
             String k = key(prop), sec = Pack.section(k);
             if (sec != null && "1".equals(p.getString("copy_" + sec, "0"))) {
                 String v = p.getString(Pack.PK + k, null);
-                if (v != null && !v.isEmpty()) return v;
+                if (v != null && (!v.isEmpty() || Pack.allowsEmpty(k))) return v;
             }
             String v = p.getString(k, null);
             return v == null || v.isEmpty() ? def : v;

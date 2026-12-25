@@ -32,7 +32,7 @@ flowchart LR
         UPD["UpdaterHook（DexKit 屏蔽更新检查）"]
     end
     subgraph P5["com.bbk.launcher2"]
-        LCH["LauncherDock / LauncherWidget<br/>LauncherWidgetText / HiboardGlass"]
+        LCH["LauncherRecents / LauncherDock / LauncherWidget<br/>LauncherWidgetText / HiboardGlass"]
     end
     subgraph P6["com.vivo.hiboard / com.vivo.connbase.connectcenter"]
         AG["SystemGlass（appGlassHost）<br/>HiboardGlass"]
@@ -65,7 +65,7 @@ flowchart LR
 | `com.vivo.systemuiplugin` | `com.vivo.systemuiplugin` / `:island` | 主进程：`SystemGlass`（含插件 APK 背景模糊）、`IslandWhitelist.installSettings`；`:island` 进程：`IslandGlass`、`IslandLeftShift`、`IslandWhitelist.installPlugin`、`IslandNoticeRenderer` | 原子岛与通知管理设置页所在插件 |
 | `com.android.settings` | `com.android.settings` | `SettingsHook` | 在系统「设置」首页顶部插入 FucSuperX 入口 |
 | `com.bbk.updater` | `com.bbk.updater` | `UpdaterHook` | 可选；屏蔽系统自动/手动更新检查与红点 |
-| `com.bbk.launcher2` | `com.bbk.launcher2` 主进程 | `LauncherDock`、`LauncherWidget`（含 `LauncherWidgetText`）、`HiboardGlass.installLauncher` | Dock 材质、小组件背景与文字颜色、负一屏滑动过渡模糊 |
+| `com.bbk.launcher2` | `com.bbk.launcher2` 主进程 | `LauncherRecents`、`LauncherDock`、`LauncherWidget`（含 `LauncherWidgetText`）、`HiboardGlass.installLauncher` | 多任务卡片与清除栏、Dock 材质、小组件背景与文字颜色、负一屏滑动过渡模糊 |
 | `com.vivo.hiboard` | `com.vivo.hiboard` 主进程 | `SystemGlass`（`appGlassHost`）、`HiboardGlass.installHiboard` | 负一屏应用材质与背景模糊层 |
 | `com.vivo.connbase.connectcenter` | `com.vivo.connbase.connectcenter` 主进程 | `SystemGlass`（`appGlassHost`） | 连接中心原生玻璃材质 |
 
@@ -77,18 +77,19 @@ flowchart TB
     UI -.->|"未激活 / 服务未连接"| IN["激活指引页"]
     RP --> G["Conf.get(prop, def)"]
     PK["Pack（抄作业参数包）<br/>魔数「咕嘎」· i/s/n/b 四组<br/>copy_{分组}=1 时优先读 pk_{键}"] --> G
-    RP -->|"OnSharedPreferenceChange"| TH["Conf 分组节流（120ms 窗口）<br/>合并批量导入/重置为单次代表键通知"]
+    RP -->|"OnSharedPreferenceChange"| TH["Conf 分组节流（120ms 窗口）<br/>合并后通知分组内各配置域"]
     TH --> SUB["各模块 Conf.subscribe 无重启热生效"]
 ```
 
 - **`Conf`**：各作用域进程统一通过 `Conf.get` 读取配置、通过 `Conf.subscribe` 订阅变更；对批量改键（如导入参数包）按分组做 120ms 节流合并。
-- **`Pack`**：明文增量分享码，以 `咕嘎` 开头，仅写出偏离默认值的参数（`i` 原子岛、`s` 系统液态玻璃、`n` 通知中心、`b` 状态栏 + 1-based 序号）。`KEYS` 顺序即协议编号，新增项只能追加在分组末尾（v4.3.0 追加 `s14~s15` 与 `b28~b34`）；原子岛分组保留 `i1~i5` 空键墓碑槽位兼容旧分享码，有效键为 `i6~i17`，分组触发键 `TRIGGER[0] = "island_glass_transparency"`。Dock、小组件及文字颜色仅存本地偏好，不进入分享码。
+- **`Pack`** 使用以 `咕嘎` 开头的增量分享码，仅写出偏离默认值的参数。`KEYS` 在各分组末尾追加编号，保留 `i1–i5` 空位。四组有效编号为 `i6–i30`、`s1–s28`、`n1–n24` 和 `b1–b67`。其中 `b35–b59` 属于 iOS 样式，`b60–b67` 用于胶囊间距、Wi-Fi 样式、功能开关和双卡堆叠。应用列表在分享码中以 `+` 分隔，显式空列表可覆盖个人设置。分组切换和批量变更通过 `Pack.triggers` 刷新关联订阅者。
 - **界面与多语言**：
   - `SettingsActivity`：纯代码构建的 OriginOS 7 风格配置界面（含自定义 `Card` / `PressRow` / `Switch`、安全区 `GlassDialog`、内置检查更新与「抄作业」导入导出）。
   - 独立子页面与基类：
     - `IslandPage`：原子岛配置页，拆为四大平级卡片（液态玻璃材质、胶囊布局、普通通知上岛、实况通知白名单）及页底排障卡片；
     - `IslandAppPickerPage`：原子岛选应用子页公共基类，封装搜索栏、异步扫描、128 项图标缓存与生命周期管理；`IslandWhitelistPage`（实况通知白名单）与 `IslandNoticeAppsPage`（普通通知上岛应用）均继承自此类；
-    - `StatusBarPage`：状态栏电量圆环与原生双卡信号堆叠配置页。
+    - `StatusBarPage` 提供状态栏样式、原生双卡堆叠和 iOS 预设导入，预览与 SystemUI 共用绘制代码。
+    - `SettingsStatusBarController` 仅管理设置页窗口。空闲 60 秒后隐藏状态栏，每 45 秒调整应用顶栏绘制偏移，交互或离开页面时恢复显示。
   - `I18n` / `I18nMain` / `I18nSub` + `res/values(-en)/strings.xml`：简体中文 / English 运行时切换（`persist.land.ui_lang`），并同步更新设置首页入口摘要。
 
 ## 3. 原子岛子系统
@@ -149,6 +150,8 @@ flowchart TB
 
 ## 5. 状态栏子系统
 
+- `SbAlignment` 根据原生图标可见区域的中心中位数对齐内容与玻璃背景。`SbWifiGeometry` 定义三种 Wi-Fi 轮廓，`SbWifi` 缓存绘制路径。iOS 样式继续由 `IosIcons`、`IosLayout` 和 `IosClock` 负责。两条双卡显示路径通过 `SbDataSim` 确定实际数据卡。
+
 - **状态栏液态玻璃胶囊（`SbCapsule` / `SbGlyph` / `SbReadouts`）**：
   - 挂载于 `PhoneStatusBarView`（及可选 `VivoKeyguardStatusBarView` 锁屏同步），将 `network_speed` / `mobile` / `wifi` / `airplane` 加入 `StatusIconContainer` 忽略槽位并隐藏原生电池（可选拦截 `Clock` 将时间移入右侧）。
   - 自绘电量信号圆环（`SbGlyph`：圆环/三层环/双侧点/自定义）、网速与电池温度读数（`SbReadouts`）及独立液态玻璃背景；网速支持在自定义单行与系统原生双行样式间热切换。图标大小 10–35 dp，自定义样式支持电量衰减方向、槽位大小（50%–125%）、胶囊上沿槽与 R 角圆润度（0%–200%）；可选将 VPN 状态合并到主 Wi-Fi 或移动数据制式图标（无可用槽位时保留原生 VPN 图标）。
@@ -159,6 +162,8 @@ flowchart TB
   - 仅在纯移动数据活跃（非 Wi-Fi 且移动数据开启）时，在信号格右侧以 iOS 轻中等字重自绘 `NetworkTypeDrawable`（`5G`/`5GA`/`4G` 等），与堆叠信号格顶底双边齐平，同时支持隐藏制式标、切换字体与缩放大小（80%~120%），并在原子岛挤压状态栏时自动隐藏制式标、保留堆叠信号格；同时隐藏 `#inout_container` / `#mobile_in` / `#mobile_out` 上下数据箭头，退出堆叠时无损恢复。
 
 ## 6. 桌面与负一屏扩展
+
+- `LauncherRecents` 在桌面主进程加载多任务插件时接入清除栏、任务卡片和缩略图。`RecentsDex` 负责备用入口解析，`RecentsConfig` 与 `RecentsRules` 管理本机配置及恢复规则。
 
 - **`LauncherDock`（`com.bbk.launcher2` 主进程）**：Hook `NinePatchInsideBlurView` 的遮罩 alpha / 底色 alpha，以及 Material SDK builder 的整体不透明度与模糊系数；通过 `dock_on`、`dock_tint`、`dock_alpha`、`dock_blur` 热调节，重放时保留原始底色与材质不透明度。
 - **`LauncherWidget` / `LauncherWidgetText` / `WidgetTextColor`**：识别 `AppWidgetHostView` 与 Launcher/QuickCard 宿主，仅缩放背景 Drawable 的 alpha（`widget_alpha`）；按近白（最小通道 ≥210）与近黑（最大通道 ≤65）阈值替换小组件文字颜色（`widget_text_on_dark` / `widget_text_on_light`，支持 `#RRGGBB` 与跟随系统），挂载、换色与关闭时尽量还原；睡眠、设备电量小组件允许调整 Ripple 背景 alpha。

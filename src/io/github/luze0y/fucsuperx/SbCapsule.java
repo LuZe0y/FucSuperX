@@ -9,6 +9,7 @@ import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -36,7 +37,9 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.RelativeLayout;
+import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -92,11 +95,16 @@ import static io.github.luze0y.fucsuperx.SbGlyph.NET_WIFI;
  *   sb_capsule_ring_w 电量环粗细倍数   sb_capsule_dot_w 信号点（三层环为信号环）粗细倍数（0.5~1.6）
  *   sb_capsule_tone auto / dark / light   sb_capsule_tint 底色浓度   sb_capsule_blur 模糊半径   sb_capsule_sat 饱和度
  *   sb_capsule_alpha 整体不透明度   sb_capsule_refr / _refr_r 折射强度 / 范围   sb_capsule_light / _light_w 边缘高光强度 / 宽度
+ *   sb_capsule_center / _offset 锚定中轴与垂直微调   sb_capsule_gap 自绘内容与左侧原生图标间距
  */
 final class SbCapsule {
     static final String PROP_SPEED_STYLE = "persist.land.sb_capsule_speed_style";
+    static final String PROP_GAP = "persist.land.sb_capsule_gap";
     static final String SPEED_CUSTOM = "custom";
     static final String SPEED_NATIVE = "native";
+    static final float GAP_DEFAULT = -4f;
+    static final float GAP_MIN = -12f;
+    static final float GAP_MAX = 12f;
 
     private static final String TAG = "FucSuperX";
     private static final String SYSUI = "com.android.systemui";
@@ -129,11 +137,19 @@ final class SbCapsule {
     private final IosClock iosClock = new IosClock();
     private boolean iosFailed;
     private SbGlyph.Layout layout;
+    private SbWifiGeometry.Style wifiStyle = SbWifiGeometry.Style.ROUNDED;
     private boolean showOnKeyguard, showDualWifi;
-    /** 锚定中轴：垂直中心取 system_icons 中心与原生电池中心的平均值。 */
+    /** 锚定中轴：优先跟随可见原生图标的绘制区域。 */
     private boolean centerAnchor;
-    /** 锚定中轴时的垂直微调，单位 dp，正数下移。 */
+    /** 相对校准后中轴的垂直微调，单位 dp，正数下移。 */
     private float centerOffset;
+    /** 自绘内容与左侧原生图标之间的间距，负数收紧，正数拉开。 */
+    private volatile float iconGapDp = GAP_DEFAULT;
+    /** 电池隐藏前的相对行中心偏移；不缓存会随窗口移动而失效的屏幕坐标。 */
+    private float nativeBatteryOffsetDp = Float.NaN, nativeBatteryRowHeightDp = Float.NaN;
+    private final Rect nativeBounds = new Rect();
+    private final RectF nativeImageBounds = new RectF();
+    private final float[] nativeIconCenters = new float[32];
     private KeyguardBar keyguardBar;
     /** 内容（文字与圆环）区域高度 dp：固定，文字字号按它计算，与玻璃高度无关。 */
     private static final float CONTENT_DP = 40f;
@@ -404,11 +420,13 @@ final class SbCapsule {
             showSpeed &= ios.readouts;
             showTemp &= ios.readouts;
         }
+        wifiStyle = SbWifiGeometry.Style.read(Conf.get(SbWifiGeometry.PROP_STYLE, "ROUNDED"));
         layout = style == 4 ? SbGlyph.Layout.read(Conf::get) : null;
         showOnKeyguard = flag("sb_capsule_keyguard", false);
         showDualWifi = flag("sb_capsule_dual_wifi", true);
         centerAnchor = flag("sb_capsule_center", false);
         centerOffset = num("sb_capsule_offset", 0f, -16f, 16f);
+        iconGapDp = num("sb_capsule_gap", GAP_DEFAULT, GAP_MIN, GAP_MAX);
         hDp = num("sb_capsule_h", 32f, 20f, 48f);
         ringDp = num("sb_capsule_ring", 32f, 10f, 35f);
         textK = num("sb_capsule_text", 1f, 0.6f, 1.4f);
@@ -511,6 +529,7 @@ final class SbCapsule {
         islandActive = false;
         islandEdgeScreen = Float.NaN;
         lastIslandEdge = Float.NaN;
+        nativeBatteryOffsetDp = nativeBatteryRowHeightDp = Float.NaN;
         View clock = idClock == 0 ? null : psbv.findViewById(idClock);
         int idEnd = res.getIdentifier("status_bar_end_side_container", "id", SYSUI);
         View endSide = idEnd == 0 ? null : psbv.findViewById(idEnd);
@@ -555,7 +574,7 @@ final class SbCapsule {
         }
         ViewGroup.LayoutParams p = cap.getLayoutParams();
         if (p instanceof LinearLayout.LayoutParams) {
-            int m = 0; // 与其他图标紧挨，间距由内容自身的左留白提供
+            int m = on ? px(cap, iconGapDp) : 0;
             if (((LinearLayout.LayoutParams) p).getMarginStart() != m) {
                 ((LinearLayout.LayoutParams) p).setMarginStart(m);
                 cap.setLayoutParams(p);
@@ -614,10 +633,7 @@ final class SbCapsule {
         return Math.max(px(sys, 10), Math.min(want, ps.getHeight() - 2 * px(sys, 1)));
     }
 
-    /**
-     * 竖直位置（中心对齐原子岛，还没见过原子岛时对齐图标行）：胶囊中心尽量与图标行中心一致；图标行偏下（顶部留给挖孔）时胶囊放不下，
-     * 就整体上移到正好贴着状态栏下沿。内容与玻璃用同一个目标中心，每帧校正。
-     */
+    /** 锚定时跟随原生图标内容中轴；关闭时沿用官方的状态栏边界限制。 */
     private void alignAll() {
         Cap cap = wCap.get();
         Bg bg = wBg.get();
@@ -626,31 +642,30 @@ final class SbCapsule {
         if (cap.getHeight() <= 0 || bg.getHeight() <= 0) return;
         sys.getLocationOnScreen(locA);
         ps.getLocationOnScreen(locB);
+        float barTop = locB[1];
         float c = locA[1] + sys.getHeight() / 2f;
-        // 锚定中轴：目标中心改为与原生电池中心的平均值；locA 此时已用完 sys 的位置
         if (centerAnchor) {
-            View battery = wBattery.get();
-            if (battery != null) {
-                battery.getLocationOnScreen(locA);
-                float batteryCy = locA[1] + battery.getHeight() / 2f;
-                c = (c + batteryCy) / 2f;
+            float rowCy = paddedCenterY(sys);
+            float batteryCy = nativeContentCenter(wBattery.get(), 0);
+            float density = sys.getResources().getDisplayMetrics().density;
+            if (!Float.isFinite(batteryCy) && Float.isFinite(nativeBatteryOffsetDp)
+                    && Math.abs(sys.getHeight() / density - nativeBatteryRowHeightDp) < .5f) {
+                batteryCy = rowCy + nativeBatteryOffsetDp * density;
             }
+            float anchored = SbAlignment.anchorCenter(nativeIconsCenter(wIcons.get()), batteryCy,
+                    nativeContentCenter(wClock.get(), 0), rowCy, paddedCenterY(ps));
+            if (Float.isFinite(anchored)) c = anchored;
         }
-        // 玻璃：中心对齐原子岛，放不下时收进状态栏（上下各留 1dp）
-        int m = px(sys, 1), h = bg.getHeight();
-        float lo = locB[1] + m + h / 2f, hi = locB[1] + ps.getHeight() - m - h / 2f;
-        float bgTarget = lo > hi ? locB[1] + ps.getHeight() / 2f : Math.max(lo, Math.min(hi, c));
-        if (centerAnchor) bgTarget += px(ps, centerOffset); // 夹取之后再加偏移，避免被可用高度夹平
+        float manualOffset = px(ps, SbAlignment.offsetDp(centerAnchor, centerOffset));
+        float bgTarget = SbAlignment.targetCenter(centerAnchor, c, barTop, ps.getHeight(),
+                bg.getHeight(), px(sys, 1), manualOffset);
         alignY(bg, bgTarget);
-        // 内容：同一个中心，但整体收进状态栏，否则圆环底部的信号点会被窗口裁掉
-        int hc = cap.getHeight();
-        float clo = locB[1] + hc / 2f, chi = locB[1] + ps.getHeight() - hc / 2f;
-        float capTarget = clo > chi ? locB[1] + ps.getHeight() / 2f : Math.max(clo, Math.min(chi, c));
-        if (centerAnchor) capTarget += px(ps, centerOffset);
+        float capTarget = SbAlignment.targetCenter(centerAnchor, c, barTop, ps.getHeight(),
+                cap.getHeight(), 0f, manualOffset);
         alignY(cap, capTarget);
-        // 单行读数沿用左侧时钟的文字基线，图标继续对齐胶囊中心。
+        // 官方模式的单行读数继续使用时钟基线；锚定时文字随内容一起微调。
         float baseline = Float.NaN;
-        if (cap.isSingleLineSmallReadout()) {
+        if (!centerAnchor && cap.isSingleLineSmallReadout()) {
             View clock = wClock.get();
             if (clock != null && clock.isShown() && clock.getHeight() > 0) {
                 int clockBaseline = clock.getBaseline();
@@ -747,7 +762,11 @@ final class SbCapsule {
         int h = cap.getHeight() > 0 ? cap.getHeight() : contentPx();
         if (h <= 0) return false;
         cap.ensureTierWidths(h);
-        boolean limitChanged = cap.limitIosWidth(active ? availW : Float.POSITIVE_INFINITY);
+        float gapPx = px(cap, iconGapDp);
+        // A negative margin can overlap the system icons, but cannot enlarge the island's safe area.
+        float capBudget = active && style == IosLayout.STYLE
+                ? SbAlignment.islandBudget(availW, gapPx) : Math.max(0f, availW - gapPx);
+        boolean limitChanged = cap.limitIosWidth(active ? capBudget : Float.POSITIVE_INFINITY);
 
         boolean nativeMode = useNativeSpeed();
         View nativeSpeedView = nativeMode ? findNativeSpeedChild(icons) : null;
@@ -756,9 +775,9 @@ final class SbCapsule {
         float nativeNeedW = nativeSpeedPresent ? measureNativeSpeedWidth(icons, nativeSpeedView) : 0f;
         float tier0W = cap.tierWidth(TIER_FULL);
 
-        int capTierDown = cap.pickTier(availW);
+        int capTierDown = cap.pickTier(capBudget);
         boolean yieldDown = nativeMode && (capTierDown > TIER_FULL
-                || (active && nativeSpeedPresent && tier0W + nativeNeedW > availW + 0.5f));
+                || (active && nativeSpeedPresent && tier0W + nativeNeedW + gapPx > availW + 0.5f));
         int curRank = squeezeRank(squeezeTier, nativeSpeedYielded, nativeMode);
         int downRank = squeezeRank(capTierDown, yieldDown, nativeMode);
 
@@ -771,9 +790,9 @@ final class SbCapsule {
         } else if (downRank < curRank) {
             float hyst = active ? px(ps, RECOVER_HYST_DP) : 0f;
             float availUp = Math.max(0f, availW - hyst);
-            int capTierUp = cap.pickTier(availUp);
+            int capTierUp = cap.pickTier(Math.max(0f, capBudget - hyst));
             boolean yieldUp = nativeMode && (capTierUp > TIER_FULL
-                    || (active && nativeSpeedPresent && tier0W + nativeNeedW > availUp + 0.5f));
+                    || (active && nativeSpeedPresent && tier0W + nativeNeedW + gapPx > availUp + 0.5f));
             int upRank = squeezeRank(capTierUp, yieldUp, nativeMode);
             if (upRank < curRank) {
                 if (allowRecoverNow) {
@@ -1006,6 +1025,13 @@ final class SbCapsule {
         if (on) {
             if (bat.getVisibility() != View.GONE) {
                 batteryVisibility = bat.getVisibility();
+                View sys = wSys.get();
+                float cy = nativeContentCenter(bat, 0), rowCy = paddedCenterY(sys);
+                if (Float.isFinite(cy) && Float.isFinite(rowCy)) {
+                    float density = sys.getResources().getDisplayMetrics().density;
+                    nativeBatteryOffsetDp = (cy - rowCy) / density;
+                    nativeBatteryRowHeightDp = sys.getHeight() / density;
+                }
                 bat.setVisibility(View.GONE);
             }
         } else if (batteryVisibility != -1) {
@@ -1124,6 +1150,14 @@ final class SbCapsule {
                 batteryVisibility = -1;
                 Log.i(TAG, "sb capsule: keyguard icons restored");
             }
+            if (view != null && view.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                int margin = enabled ? px(parent, iconGapDp) : 0;
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) view.getLayoutParams();
+                if (lp.getMarginStart() != margin) {
+                    lp.setMarginStart(margin);
+                    view.setLayoutParams(lp);
+                }
+            }
             boolean hideSpeed = !useNativeSpeed();
             syncIgnored(right, enabled, hideSpeed, mergesVpn(view), added, true);
             if (left != null) syncIgnored(left, enabled, hideSpeed, mergesVpn(view), leftAdded, true);
@@ -1159,6 +1193,57 @@ final class SbCapsule {
 
     private static int px(View v, float dp) {
         return Math.round(dp * v.getResources().getDisplayMetrics().density);
+    }
+
+    private float paddedCenterY(View view) {
+        if (view == null || view.getHeight() <= 0) return Float.NaN;
+        view.getLocationOnScreen(locA);
+        return SbAlignment.contentCenter(locA[1], view.getHeight(), view.getPaddingTop(), view.getPaddingBottom());
+    }
+
+    private float nativeIconsCenter(ViewGroup icons) {
+        if (icons == null) return Float.NaN;
+        int count = 0;
+        for (int i = 0; i < icons.getChildCount() && count < nativeIconCenters.length; i++) {
+            View child = icons.getChildAt(i);
+            String slot = slotOf(child);
+            if (SLOT_NETWORK_SPEED.equals(slot) || added.contains(slot) || !iconVisibleOf(child)) continue;
+            Object state = viewStateOf(icons, child);
+            if (readFloat(state, fStateVis, -1f) == ICON_STATE_HIDDEN) continue;
+            float center = nativeContentCenter(child, 0);
+            if (Float.isFinite(center)) nativeIconCenters[count++] = center;
+        }
+        return SbAlignment.median(nativeIconCenters, count);
+    }
+
+    /** 使用 ImageView 的 drawable 矩阵或文字字形区域，排除视图自身不对称的留白。 */
+    private float nativeContentCenter(View view, int depth) {
+        if (view == null || depth > 8 || view.getVisibility() != View.VISIBLE || view.getAlpha() <= .01f
+                || view.getHeight() <= 0 || view.getWidth() <= 0) return Float.NaN;
+        float local = Float.NaN;
+        if (view instanceof ImageView image && image.getDrawable() != null) {
+            nativeBounds.set(image.getDrawable().getBounds());
+            if (!nativeBounds.isEmpty()) {
+                nativeImageBounds.set(nativeBounds);
+                image.getImageMatrix().mapRect(nativeImageBounds);
+                local = image.getPaddingTop() + nativeImageBounds.centerY() - image.getScrollY();
+            }
+        } else if (view instanceof TextView text && text.getBaseline() >= 0 && text.getText().length() > 0) {
+            String value = text.getText().toString();
+            text.getPaint().getTextBounds(value, 0, value.length(), nativeBounds);
+            if (!nativeBounds.isEmpty()) local = text.getBaseline() + nativeBounds.exactCenterY() - text.getScrollY();
+        } else if (view instanceof ViewGroup group) {
+            float sum = 0f;
+            int count = 0;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                float center = nativeContentCenter(group.getChildAt(i), depth + 1);
+                if (Float.isFinite(center)) { sum += center; count++; }
+            }
+            return count == 0 ? Float.NaN : sum / count;
+        }
+        if (!Float.isFinite(local)) return Float.NaN;
+        view.getLocationOnScreen(locA);
+        return locA[1] + local;
     }
 
     // ---------------- 玻璃背景 ----------------
@@ -1569,7 +1654,7 @@ final class SbCapsule {
             tierDirty = false;
             iosNarrowTier = iosTightTier = -1;
             if (style != IosLayout.STYLE)
-                glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain);
+                glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain, wifiStyle);
             float glyphW = style == IosLayout.STYLE
                     ? normalRow.width(iosSlot) * normalRow.pixelScale(iosSlot, d, h) : glyph.width();
             float rPadR = h * 0.12f;
@@ -2213,7 +2298,7 @@ final class SbCapsule {
                 compact = tierCount > 0 && tierCompact[t];
                 applyReadoutsForTier(h, t);
             } else if (style != IosLayout.STYLE) {
-                glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain);
+                glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain, wifiStyle);
             }
             boolean empty = keyguard || readouts.width() <= 0f;
             padL = empty ? 0f : (compact ? H * 0.03f : H * 0.1f);

@@ -329,7 +329,9 @@ final class SettingsHook {
             call(vl, "setPriorityWidthStates", 1);
             call(vl, "setShowSummary", true);
             call(vl, "setSummary", sum);
-            EntryIcon icon = new EntryIcon();
+            // Resolve the declared application icon through the host package manager so
+            // the injected Settings tile uses the same adaptive icon as the launcher.
+            EntryIcon icon = new EntryIcon(item.getContext());
             if (!call(vl, "setIcon", icon)) {
                 Object iv = call0(vl, "getIconView");
                 if (iv instanceof ImageView) ((ImageView) iv).setImageDrawable(icon);
@@ -408,15 +410,29 @@ final class SettingsHook {
         return Conf.get(key, def); // LSPosed 远程偏好
     }
 
-    /** 入口图标：圆角方形蓝色渐变底 + 白色 F，忽略系统着色，随 bounds 自适应。 */
+    /** 入口图标：优先绘制应用自适应图标，加载失败时保留安全的旧版绘制回退。 */
     static final class EntryIcon extends Drawable {
         private static final Typeface BOLD = Typeface.create(Typeface.DEFAULT, Typeface.BOLD);
         private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint fg = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
         private final Rect textBounds = new Rect();
+        private final Drawable applicationIcon;
 
         EntryIcon() {
+            this(null);
+        }
+
+        EntryIcon(Context host) {
+            Drawable loaded = null;
+            if (host != null) {
+                try {
+                    loaded = host.getPackageManager().getApplicationIcon(MODULE_PKG);
+                } catch (Throwable e) {
+                    Log.w(TAG, "application icon unavailable", e);
+                }
+            }
+            applicationIcon = loaded;
             fg.setColor(0xFFFFFFFF);
             fg.setTextAlign(Paint.Align.CENTER);
             fg.setTypeface(BOLD);
@@ -437,6 +453,11 @@ final class SettingsHook {
             float s = Math.min(b.width(), b.height());
             if (s <= 0f) return;
             float l = b.exactCenterX() - s / 2f, t = b.exactCenterY() - s / 2f;
+            if (applicationIcon != null) {
+                applicationIcon.setBounds(Math.round(l), Math.round(t), Math.round(l + s), Math.round(t + s));
+                applicationIcon.draw(c);
+                return;
+            }
             rect.set(l, t, l + s, t + s);
             float r = s * 0.3f;
             c.drawRoundRect(rect, r, r, bg);
@@ -449,11 +470,13 @@ final class SettingsHook {
         public void setAlpha(int a) {
             bg.setAlpha(a);
             fg.setAlpha(a);
+            if (applicationIcon != null) applicationIcon.setAlpha(a);
             invalidateSelf();
         }
 
         @Override
         public void setColorFilter(ColorFilter cf) {
+            if (applicationIcon != null) applicationIcon.setColorFilter(cf);
         }
 
         @Override

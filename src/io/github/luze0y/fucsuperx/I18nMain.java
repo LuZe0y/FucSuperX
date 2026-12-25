@@ -46,6 +46,16 @@ final class I18nMain {
         m.put("包括滑动过渡背景与负一屏背景模糊层", "Includes swipe transition and HiBoard blur layer");
         m.put("状态栏", "Status Bar");
         m.put("图标样式、读数与玻璃背景", "Icons, readouts & glass backdrop");
+        m.put("多任务", "Recents");
+        m.put("卡片圆角与清除栏", "Card corners & clear bar");
+        m.put("隐藏清除栏", "Hide Clear Bar");
+        m.put("隐藏多任务界面底部的清除栏", "Hide the clear bar at the bottom of Recents");
+        m.put("卡片大圆角", "Large Card Corners");
+        m.put("自定义多任务卡片与缩略图的圆角", "Customize Recents card and thumbnail corners");
+        m.put("卡片圆角方式", "Card Corner Mode");
+        m.put("自定义", "Custom");
+        m.put("卡片圆角大小", "Card Corner Radius");
+        m.put("范围 0–80dp，默认 34dp", "Range 0–80dp, default 34dp");
         m.put("抄作业", "Presets");
         m.put("分享码导入导出与本地备份", "Share codes & local backups");
 
@@ -61,6 +71,12 @@ final class I18nMain {
         m.put("状态栏与通知中心将短暂重载，不影响正在运行的通话和应用。",
                 "Status bar and Notification Center will reload briefly. Active calls and apps are unaffected.");
         m.put("未找到系统界面进程", "SystemUI process not found");
+        m.put("等待 root 命令超时，未能确认授权结果，请重试。",
+                "The root command timed out; authorization status is unknown. Try again.");
+        m.put("无法启动 su，请确认 root 管理器已安装。", "Unable to start su. Check that a root manager is installed.");
+        m.put("等待 root 命令时被中断，未能确认重启结果。", "Waiting for the root command was interrupted; the restart result is unknown.");
+        m.put("系统界面重启命令失败（退出码 %d），请在 root 管理器中检查授权。",
+                "SystemUI restart command failed (exit code %d). Check authorization in your root manager.");
         m.put("需要 root 权限", "Root Access Required");
         m.put("请在 root 管理器中为 FucSuperX 授予超级用户权限后重试。",
                 "Grant superuser permission to FucSuperX in your root manager and try again.");
@@ -308,11 +324,11 @@ final class I18nMain {
 
         // 抄作业 / 参数包 / 备份
         m.put("正在使用参数包", "Preset Pack Active");
-        m.put("本页修改将存入参数包（总开关除外），点击管理",
-                "Changes here save to the active pack (except master switch). Tap to manage.");
+        m.put("本页可分享的功能开关与参数将存入参数包，点击管理",
+                "Shareable switches and settings on this page save to the active pack. Tap to manage.");
         m.put("分享", "Share");
         m.put("导出参数包", "Export Preset");
-        m.put("复制当前全部参数的分享码", "Copy share code for all current settings");
+        m.put("复制当前全部可分享功能参数的分享码", "Copy a share code for all shareable feature settings");
         m.put("导入参数包", "Import Preset");
         m.put("自动读取剪贴板，也可手动粘贴", "Reads clipboard automatically or paste manually");
         m.put("当前参数包", "Active Preset");
@@ -333,6 +349,10 @@ final class I18nMain {
         m.put("已损坏", "Corrupted");
         m.put("开启参数包时，功能页修改仅存入参数包，不影响个人设置。关闭或清除后恢复为默认参数包（若已设置）或个人设置。备份仅存本机。",
                 "While a preset is active, edits save to the preset without changing your personal settings. Disabling or clearing restores the default preset (if set) or your personal settings. Backups are stored locally.");
+        m.put("包含各功能开关、Dock、小组件颜色与应用列表。多任务、中轴微调、语言、诊断、系统更新策略和设置入口保留本机设置；图片文件不会写入分享码或本地参数备份，自选背景使用本机已选图片。",
+                "Includes feature switches, Dock, widget colors and selected app lists. Recents, alignment calibration, language, diagnostics, update policy and the Settings entry remain local. Share codes and local parameter backups do not include image files; custom backgrounds use the image selected on this device.");
+        m.put("自选背景使用本机已选图片；此参数包不含图片，未选图片时使用系统默认。",
+                "Custom backgrounds use the image selected on this device. The pack contains no image; the system background is used when no local image is selected.");
         m.put("剪贴板不可用", "Clipboard unavailable");
         m.put("FucSuperX 参数包", "FucSuperX Preset");
         m.put("已复制分享码（全为默认参数）", "Share code copied (all defaults)");

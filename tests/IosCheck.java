@@ -135,7 +135,11 @@ public final class IosCheck {
                 .equals("咕嘎 b58=ios26 b59=1"), "new battery IDs");
         int count = 0;
         for (var item : Pack.parse(Pack.MAGIC).values.entrySet()) {
-            String key = item.getKey(), value = item.getValue().equals("1") ? "0" : "1";
+            String key = item.getKey();
+            String value = Pack.allowsEmpty(key) ? "com.example.test"
+                    : key.startsWith("widget_text_") ? "#123456"
+                    : item.getValue().equals("100") ? "110"
+                    : item.getValue().equals("1") ? "0" : "1";
             Pack.Parsed roundTrip = Pack.parse(Pack.encode(Map.of(key, value)));
             check(roundTrip.changed == 1 && value.equals(roundTrip.values.get(key)), key);
             count++;

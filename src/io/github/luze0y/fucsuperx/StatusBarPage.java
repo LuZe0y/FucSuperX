@@ -53,6 +53,7 @@ final class StatusBarPage extends LinearLayout {
     private Card capsuleUpperControls, capsuleUpperSize;
     private int scene;
     private boolean showDualWifi;
+    private SbWifiGeometry.Style wifiStyle = SbWifiGeometry.Style.ROUNDED;
 
     StatusBarPage(SettingsActivity ui, int titleColor, int secondaryColor, int accent, int surface, boolean hasPack) {
         super(ui);
@@ -156,6 +157,9 @@ final class StatusBarPage extends LinearLayout {
         capsuleCornerControls.slider(I18n.t("R 角圆润度"), I18n.t("0% 保留旧轮廓，数值越大两端越圆"),
                 SbGlyph.CAPSULE_ROUNDNESS, Integer.toString(SbGlyph.CAPSULE_ROUNDNESS_DEFAULT),
                 0f, SbGlyph.CAPSULE_ROUNDNESS_MAX, 5f, false, 0, "%");
+        customControls.choice(I18n.t("Wi-Fi 样式"), I18n.t("主、副 Wi-Fi 共用，开启锁屏同步时一并应用"),
+                SbWifiGeometry.PROP_STYLE, "ROUNDED", new String[]{"ROUNDED", "XIAOMI", "VIVO"},
+                new String[]{I18n.t("圆润 · 类苹果"), I18n.t("小米风格"), I18n.t("VIVO 四格")});
         customControls.subhead(I18n.t("槽位图标"));
         topWidgetTitle = customControls.choice(I18n.t("上方图标"), null, key("_zone_top"), "LEVEL", WIDGETS, widgetNames);
         topWidgetSize = addWidgetSize("_zone_top");
@@ -267,9 +271,12 @@ final class StatusBarPage extends LinearLayout {
         align.toggle(I18n.t("合并 VPN 显示"), I18n.t("VPN 连接时将主 Wi-Fi 或移动数据图标标蓝；没有可着色图标时保留系统 VPN 图标"),
                 key("_merge_vpn"), "0");
         align.toggle(I18n.t("应用于锁屏状态栏"), I18n.t("同步当前图标样式到锁屏"), key("_keyguard"), "0");
-        align.toggle(I18n.t("锚定中轴"), I18n.t("与左右原生图标垂直居中对齐"), key("_center"), "0");
+        align.toggle(I18n.t("锚定中轴"), I18n.t("跟随原生图标内容中轴，微调独立叠加"), key("_center"), "0");
         centerControls = align.group();
         centerControls.slider(I18n.t("垂直微调"), I18n.t("dp，正数下移、负数上移"), key("_offset"), "0", -16f, 16f, 1f, false, 0);
+        align.slider(I18n.t("自定义图标与左侧系统图标间距"),
+                I18n.t("dp，负数拉近，正数拉远"), key("_gap"), Float.toString(SbCapsule.GAP_DEFAULT),
+                SbCapsule.GAP_MIN, SbCapsule.GAP_MAX, 1f, false, 0);
     }
 
     private void buildReadouts() {
@@ -338,6 +345,7 @@ final class StatusBarPage extends LinearLayout {
         SbGlyph.Layout layout = SbGlyph.Layout.read(Prop::get);
         boolean custom = style == 4;
         showDualWifi = flag("_dual_wifi", true);
+        wifiStyle = SbWifiGeometry.Style.read(Prop.get(SbWifiGeometry.PROP_STYLE, "ROUNDED"));
         boolean clock = flag("_clock_hide", false), speed = flag("_speed", true), temp = flag("_temp", true);
         boolean horizontal = style == IosLayout.STYLE;
         ios = new IosLayout(Prop::get);
@@ -717,7 +725,7 @@ final class StatusBarPage extends LinearLayout {
                     clockWidth = clockPaint.measureText("09:41") + 26 * density;
                 }
             } else {
-                glyph.configure(height, dp(ringDp * (full ? 1.3f : 1f)), ringScale, dotScale, style, layout, showDualWifi, drain);
+                glyph.configure(height, dp(ringDp * (full ? 1.3f : 1f)), ringScale, dotScale, style, layout, showDualWifi, drain, wifiStyle);
             }
             if (full) readouts.configure(height, textScale, clock, speed, temp);
             float textWidth = full ? readouts.width() : 0f;

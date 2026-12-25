@@ -25,7 +25,7 @@ import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam;
  * - com.vivo.systemuiplugin（主进程）：系统液态玻璃（含插件 APK 背景模糊）、白名单设置入口；
  * - com.vivo.systemuiplugin:island：原子岛液态玻璃（IslandGlass）、胶囊左伸（IslandLeftShift）、
  *   普通通知上岛渲染端（IslandNoticeRenderer）与实况白名单；
- * - com.bbk.launcher2 主进程：桌面 Dock（LauncherDock）、小组件（LauncherWidget）与负一屏过渡模糊（HiboardGlass）；
+ * - com.bbk.launcher2 主进程：多任务（LauncherRecents）、桌面 Dock（LauncherDock）、小组件（LauncherWidget）与负一屏过渡模糊（HiboardGlass）；
  * - com.vivo.hiboard / com.vivo.connbase.connectcenter 主进程：应用液态玻璃（SystemGlass）与负一屏模糊层；
  * - 系统升级 / 系统设置：对应独立 Hook。
  */
@@ -187,6 +187,11 @@ public class ModuleEntry extends XposedModule {
             }
         }
         if (LAUNCHER.equals(pkg) && LAUNCHER.equals(processName) && param.isFirstPackage()) {
+            try {
+                new LauncherRecents(this).install(param.getClassLoader(), param.getApplicationInfo());
+            } catch (Throwable t) {
+                error("launcher recents install failed", t);
+            }
             try {
                 new LauncherDock(this).install(param.getClassLoader(), param.getApplicationInfo());
             } catch (Throwable t) {

@@ -109,6 +109,12 @@ final class I18nSub {
 
         put(m, "R 角圆润度", "Corner roundness");
         put(m, "0% 保留旧轮廓，数值越大两端越圆", "0% keeps the previous shape; increase for rounder ends");
+        put(m, "Wi-Fi 样式", "Wi-Fi style");
+        put(m, "主、副 Wi-Fi 共用，开启锁屏同步时一并应用",
+                "Used by both Wi-Fi icons and by the lock screen when sync is enabled");
+        put(m, "圆润 · 类苹果", "Rounded · Apple-like");
+        put(m, "小米风格", "Xiaomi style");
+        put(m, "VIVO 四格", "VIVO · Four bands");
         put(m, "槽位图标", "Slot icons");
         put(m, "槽位大小", "Slot size");
         put(m, "上方图标", "Top icon");
@@ -159,9 +165,11 @@ final class I18nSub {
         put(m, "应用于锁屏状态栏", "Apply to lock screen");
         put(m, "同步当前图标样式到锁屏", "Sync current icon style to the lock screen");
         put(m, "锚定中轴", "Center anchor");
-        put(m, "与左右原生图标垂直居中对齐", "Vertically align with native status bar icons");
+        put(m, "跟随原生图标内容中轴，微调独立叠加", "Follow the native icon content center, with an independent offset");
         put(m, "垂直微调", "Vertical offset");
         put(m, "dp，正数下移、负数上移", "dp; positive moves down, negative moves up");
+        put(m, "自定义图标与左侧系统图标间距", "Gap between custom icons and left system icons");
+        put(m, "dp，负数拉近，正数拉远", "dp; negative pulls closer, positive moves farther away");
 
         // 时间与读数
         put(m, "时间与读数", "Time & Readouts");

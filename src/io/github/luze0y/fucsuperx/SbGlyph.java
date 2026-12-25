@@ -217,6 +217,8 @@ final class SbGlyph {
     private Layout layout;
     private CapsuleQuarter capsuleQuarter;
     private Drain drain = Drain.AUTO;
+    private SbWifiGeometry.Style wifiStyle = SbWifiGeometry.Style.ROUNDED;
+    private final SbWifi wifi = new SbWifi();
     private float r, sw, sd, capNum, width;
     private IosIcons ios;
     private float iosHeight, iosDensity;
@@ -253,10 +255,17 @@ final class SbGlyph {
 
     void configure(float height, float diameter, float ringScale, float dotScale, int style, Layout layout,
                    boolean showDualWifi, Drain drain) {
+        configure(height, diameter, ringScale, dotScale, style, layout, showDualWifi, drain,
+                SbWifiGeometry.Style.ROUNDED);
+    }
+
+    void configure(float height, float diameter, float ringScale, float dotScale, int style, Layout layout,
+                   boolean showDualWifi, Drain drain, SbWifiGeometry.Style wifiStyle) {
         this.style = style == 4 && layout == null ? 1 : style;
         this.layout = layout;
         this.showDualWifi = showDualWifi;
         this.drain = drain == null ? Drain.AUTO : drain;
+        this.wifiStyle = wifiStyle == null ? SbWifiGeometry.Style.ROUNDED : wifiStyle;
         float d = Math.min(diameter, height);
         pNum.setTextSize(d * 0.245f);
         pNum.getTextBounds("8", 0, 1, bounds);
@@ -597,7 +606,6 @@ final class SbGlyph {
                                    boolean pair, boolean capsuleSide) {
         float size = d * (capsuleSide ? 0.52f : 0.20f);
         float primaryWifiSize = capsuleSide && pair ? size * 0.8f : size;
-        float wifiStroke = capsuleSide ? 0.2f : 0.18f;
         switch (widget) {
             case NONE -> {}
             case LEVEL -> {
@@ -607,7 +615,7 @@ final class SbGlyph {
             case LEVEL_BOLT -> drawNumberInZone(c, x, y, d, capsuleSide, true);
             case AUTO_NET -> {
                 if (data.net == NET_WIFI) {
-                    drawPrimaryWifi(c, x, y, primaryWifiSize, wifiStroke, track, pair);
+                    drawPrimaryWifi(c, x, y, primaryWifiSize, track, pair);
                 } else if (data.net == NET_CELL && !data.cellType.isEmpty()) {
                     drawWidgetType(c, x, y, d, capsuleSide);
                 } else if (data.airplane) {
@@ -615,10 +623,10 @@ final class SbGlyph {
                 }
             }
             case WIFI -> {
-                if (data.net == NET_WIFI) drawPrimaryWifi(c, x, y, primaryWifiSize, wifiStroke, track, pair);
+                if (data.net == NET_WIFI) drawPrimaryWifi(c, x, y, primaryWifiSize, track, pair);
             }
             case WIFI2 -> {
-                if (dualWifi()) wifiAt(c, x, y, size, wifiStroke, data.wifi2, track, false);
+                if (dualWifi()) wifiAt(c, x, y, size, data.wifi2, track, false);
             }
             case TYPE -> {
                 if (!data.cellType.isEmpty()) drawWidgetType(c, x, y, d, capsuleSide);
@@ -676,15 +684,15 @@ final class SbGlyph {
         return showDualWifi && data.net == NET_WIFI && data.wifi2 >= 0;
     }
 
-    private void drawPrimaryWifi(Canvas c, float x, float y, float size, float stroke, int track, boolean pair) {
+    private void drawPrimaryWifi(Canvas c, float x, float y, float size, int track, boolean pair) {
         if (!pair) {
-            wifiAt(c, x, y, size, stroke, data.wifiArcs, track, true);
+            wifiAt(c, x, y, size, data.wifiArcs, track, true);
             return;
         }
         float main = size * 0.82f, second = size * 0.46f, halfGap = size * 0.07f;
-        // 每个图标宽约为半径的 √2 倍，按两者的实际宽度居中。
-        wifiAt(c, x - second * 0.7071f - halfGap, y, main, stroke, data.wifiArcs, track, true);
-        wifiAt(c, x + main * 0.7071f + halfGap, y, second, stroke, data.wifi2, track, false);
+        float halfAspect = wifiStyle.aspect() / 2f;
+        wifiAt(c, x - second * halfAspect - halfGap, y, main, data.wifiArcs, track, true);
+        wifiAt(c, x + main * halfAspect + halfGap, y, second, data.wifi2, track, false);
     }
 
     private void fillPlane(Canvas c, float x, float y, float w, float h) {
@@ -708,7 +716,7 @@ final class SbGlyph {
 
         float iy = cy - D * 0.026f;
         if (data.net == NET_WIFI) {
-            wifiAt(c, cx + D * 0.152f, iy, D * 0.44f, 0.18f, data.wifiArcs, track, true);
+            wifiAt(c, cx + D * 0.152f, iy, D * 0.44f, data.wifiArcs, track, true);
         } else if (data.net == NET_CELL) {
             String t = data.cellType;
             if (!t.isEmpty()) typeAt(c, t, cx + D * 0.126f, iy, D * 0.429f, 0.92f, D * 0.5f);
@@ -716,7 +724,7 @@ final class SbGlyph {
             float w = D * 0.535f, h = D * 0.48f;
             fillPlane(c, cx + D * 0.029f - w / 2f, cy - D * 0.032f - h / 2f, w, h);
         } // Wi-Fi 与移动数据都没有连接：留空
-        if (dualWifi()) wifiAt(c, cx + D * 0.35f, cy - D * 0.33f, D * 0.15f, 0.18f, data.wifi2, track, false);
+        if (dualWifi()) wifiAt(c, cx + D * 0.35f, cy - D * 0.33f, D * 0.15f, data.wifi2, track, false);
 
         if (data.airplane) { // 飞行模式不画信号环；连着 Wi-Fi 时小飞机放在左下
             if (data.net == NET_WIFI) {
@@ -770,8 +778,8 @@ final class SbGlyph {
                 mx = cx + D * 0.108f;
                 my = cy - D * 0.108f;
             }
-            wifiAt(c, mx, my, ms, 0.2f, data.wifiArcs, track, true);
-            if (two) wifiAt(c, mx, my + ms / 2f + gap + ss / 2f, ss, 0.2f, data.wifi2, track, false);
+            wifiAt(c, mx, my, ms, data.wifiArcs, track, true);
+            if (two) wifiAt(c, mx, my + ms / 2f + gap + ss / 2f, ss, data.wifi2, track, false);
             if (data.airplane) {
                 float ps = 0.25f * D;
                 // 有副 Wi-Fi 时飞机再往左让一点，避免和副图标左端相碰
@@ -800,28 +808,14 @@ final class SbGlyph {
         }
     }
 
-    /** Wi-Fi 图标：扇形 + 两道弧，中心 (ix, iy)，size 为最外弧半径，线宽 size × wsK。 */
-    private void wifiAt(Canvas c, float ix, float iy, float size, float wsK, int arcs, int track, boolean primary) {
+    /** Wi-Fi 扇面以 (ix, iy) 为中心；size 保持既有槽位的高度含义。 */
+    private void wifiAt(Canvas c, float ix, float iy, float size, int arcs, int track, boolean primary) {
         int active = primary && data.vpn && data.net == NET_WIFI ? vpnTint(fg) : fg;
         // Keep the VPN indicator visible even at the lowest signal level.
         int litArcs = active != fg ? Math.max(1, arcs) : arcs;
-        float ws = size * wsK, oy = iy + size * 0.5f;
-        float a1 = size * 0.34f, a2 = size * 0.66f - ws / 2f, a3c = size - ws / 2f;
-        path.reset();
-        path.moveTo(ix, oy);
-        oval.set(ix - a1, oy - a1, ix + a1, oy + a1);
-        path.arcTo(oval, 225f, 90f);
-        path.close();
-        pFill.setColor(litArcs >= 1 ? active : track);
-        c.drawPath(path, pFill);
+        wifi.draw(c, ix, iy, size, litArcs, wifiStyle, active, track);
         if (active != fg && (active >>> 24) != 0 && size > 0f && !c.quickReject(
                 ix - size, iy - size, ix + size, iy + size)) vpnPainted = true;
-        pStroke.setStrokeWidth(ws);
-        oval.set(ix - a2, oy - a2, ix + a2, oy + a2);
-        arc(c, 225f, 315f, litArcs >= 2 ? active : track);
-        oval.set(ix - a3c, oy - a3c, ix + a3c, oy + a3c);
-        arc(c, 225f, 315f, litArcs >= 3 ? active : track);
-        pStroke.setStrokeWidth(sw);
     }
 
     /** Measure the ink at a large size so rounding at status-bar scale cannot shift the suffix. */
@@ -959,7 +953,7 @@ final class SbGlyph {
         if (data.net == NET_CELL) {
             if (!data.cellType.isEmpty()) drawType(c, data.cellType, cx, cy, ri);
         } else if (data.net == NET_WIFI) {
-            drawPrimaryWifi(c, cx, cy, ri * 1.3f / 1.414f, 0.2f, track, dualWifi());
+            drawPrimaryWifi(c, cx, cy, ri * 1.3f / 1.414f, track, dualWifi());
         } else if (data.airplane) {
             pFill.setColor(fg);
             planePath(cx - plane / 2f, cy - plane / 2f, plane);
