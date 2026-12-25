@@ -357,6 +357,12 @@ final class SbCapsule {
                     if (on && chain.getThisObject() == wIcons.get()) {
                         applyIconPriorityYield((ViewGroup) chain.getThisObject());
                     }
+                    if (on && style == IosLayout.STYLE) {
+                        ViewGroup icons = (ViewGroup) chain.getThisObject();
+                        Cap cap = icons == wIcons.get() ? wCap.get()
+                                : keyguardBar != null && icons == keyguardBar.icons.get() ? keyguardBar.cap.get() : null;
+                        if (cap != null) cap.updateNativeInset(icons);
+                    }
                     return r;
                 });
             }
@@ -1553,6 +1559,7 @@ final class SbCapsule {
         private IosLayout.Row normalRow, tightRow;
         private IosLayout rowOptions;
         private boolean iosSlot;
+        private int nativeInsetPx = -1;
         private float iosLimit = Float.POSITIVE_INFINITY;
         private boolean clippingOverridden, oldChildren, oldPadding, oldParent;
 
@@ -1606,6 +1613,39 @@ final class SbCapsule {
                 }
             }
             invalidate();
+        }
+
+        /** 只取布局的目标坐标，避免跟随图标进出动画反复改变宽度。无可用图标时保留上次测量。 */
+        private void updateNativeInset(ViewGroup icons) {
+            if (icons.getWidth() <= 0 || fStateX == null || fStateVis == null) return;
+            boolean rtl = icons.getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            float inset = Float.POSITIVE_INFINITY;
+            for (int i = 0; i < icons.getChildCount(); i++) {
+                View child = icons.getChildAt(i);
+                if (child.getWidth() <= 0 || child.getVisibility() != VISIBLE) continue;
+                Object state = viewStateOf(icons, child);
+                if (readFloat(state, fStateVis, ICON_STATE_HIDDEN) == ICON_STATE_HIDDEN) continue;
+                float x = readFloat(state, fStateX, Float.NaN);
+                float end = rtl ? x : icons.getWidth() - x - child.getWidth();
+                if (end >= 0) inset = Math.min(inset, end);
+            }
+            if (inset > px(this, 6)) return;
+            int measured = Math.round(inset);
+            if (measured == nativeInsetPx) return;
+            int previous = nativeInsetPx < 0 ? px(this, 3) : nativeInsetPx;
+            nativeInsetPx = measured;
+            if (previous != measured) {
+                tierDirty = true;
+                post(this::requestLayout);
+            }
+        }
+
+        private float glyphStartPadding(float height, boolean empty, boolean compact) {
+            if (!empty || compact) return 0;
+            if (style != IosLayout.STYLE) return height * .1f;
+            float density = getResources().getDisplayMetrics().density;
+            return normalRow.leadingPadding(iosSlot, net == NET_WIFI, density, height,
+                    nativeInsetPx < 0 ? px(this, 3) : nativeInsetPx, px(this, iconGapDp), px(this, GAP_DEFAULT));
         }
 
         private void refreshRow() {
@@ -1722,7 +1762,7 @@ final class SbCapsule {
             boolean empty = readouts.width() <= 0f;
             float pL = empty ? 0f : (compact ? h * 0.03f : h * 0.1f);
             float gapR = compact ? h * 0.03f : h * 0.06f;
-            float rPadL = empty ? (tierCount > TIER_FULL ? 0f : h * 0.1f) : 0f;
+            float rPadL = glyphStartPadding(h, empty, tierCount > TIER_FULL);
             float lw = empty ? 0f : pL + readouts.width() + gapR;
             float rw = rPadL + glyphW + rPadR;
             float w = lw + rw;
@@ -2069,6 +2109,7 @@ final class SbCapsule {
         @Override
         protected void onConfigurationChanged(Configuration cfg) {
             super.onConfigurationChanged(cfg);
+            nativeInsetPx = -1;
             tierDirty = true;
             if (!keyguard && on && style == IosLayout.STYLE && !hideClock)
                 updateIosClock(wClock.get());
@@ -2180,6 +2221,10 @@ final class SbCapsule {
             if (n == NET_WIFI && nc != null && nc.getTransportInfo() instanceof WifiInfo info) {
                 int rssi = info.getRssi();
                 if (rssi != Integer.MIN_VALUE && rssi > -127) wifiArcs = arcsFor(rssi);
+            }
+            if (style == IosLayout.STYLE && (net == NET_WIFI) != (n == NET_WIFI)) {
+                tierDirty = true;
+                requestLayout();
             }
             net = n;
             if (vpnTransport != target || vpnPaintedNet != net) vpnPaintedNet = NET_NONE;
@@ -2303,7 +2348,7 @@ final class SbCapsule {
             boolean empty = keyguard || readouts.width() <= 0f;
             padL = empty ? 0f : (compact ? H * 0.03f : H * 0.1f);
             float gapR = compact ? H * 0.03f : H * 0.06f;
-            ringPadL = empty ? (!keyguard && tier > TIER_FULL ? 0f : H * 0.1f) : 0f;
+            ringPadL = glyphStartPadding(H, empty, !keyguard && tier > TIER_FULL);
             ringPadR = H * 0.12f;
             Lw = empty ? 0f : padL + readouts.width() + gapR;
             if (style == IosLayout.STYLE) {

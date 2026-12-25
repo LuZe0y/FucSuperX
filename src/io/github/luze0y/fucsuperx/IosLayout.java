@@ -49,6 +49,10 @@ final class IosLayout {
 
     static final float RAT_WIDTH = 19f;
     static final float BATTERY_WIDTH = 27f;
+    static final float BAR_STEP = 5f, BAR_WIDTH = 3.55f;
+    static final float WIFI_RADIUS = 10.65f, WIFI_STROKE = 2.65f;
+    private static final float WIFI_INSET = 8.5f - WIFI_RADIUS * (float) Math.sin(Math.toRadians(41))
+            - WIFI_STROKE / 2;
 
     float rightDigitsWidth(int level) {
         if (!rightPercent) return 0;
@@ -86,6 +90,16 @@ final class IosLayout {
 
         float width(boolean network) {
             return signalWidth + (network ? slot : gap) + batteryWidth + padding;
+        }
+
+        /** 按信号右侧的可见留白对齐左侧系统图标。系统图标槽和用户边距均已由父布局计入。 */
+        float leadingPadding(boolean network, boolean wlan, float density, float height,
+                             float nativeInsetPx, float marginPx, float defaultMarginPx) {
+            float next = !network ? gap : wlan ? wifiStart + WIFI_INSET * wifi : ratStart;
+            float slack = (19f - (3 * BAR_STEP + BAR_WIDTH)) * signal;
+            float target = Math.min(6 * density, (next + slack) * pixelScale(network, density, height));
+            float desired = Math.max(density, target + marginPx - defaultMarginPx);
+            return Math.max(0, desired - nativeInsetPx - marginPx);
         }
 
         float height(boolean network) {

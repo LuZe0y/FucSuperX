@@ -121,16 +121,16 @@ final class IosIcons {
         float bottom = dual ? 1.7f : 6;
         for (int i = 0; i < 4; i++) {
             ink.setColor(i < level ? fg : track);
-            float left = i * 5f;
+            float left = i * IosLayout.BAR_STEP;
             float h = 4.2f + i * (dual ? 1.2f : 2.6f);
-            c.drawRoundRect(left, bottom - h, left + 3.55f, bottom, 1.6f, 1.6f, ink);
+            c.drawRoundRect(left, bottom - h, left + IosLayout.BAR_WIDTH, bottom, 1.6f, 1.6f, ink);
         }
     }
 
     private void dots(Canvas c, int level, float y, int fg, int track) {
         for (int i = 0; i < 4; i++) {
             ink.setColor(i < level ? fg : track);
-            c.drawCircle(1.8f + 5 * i, y, 1.7f, ink);
+            c.drawCircle(1.8f + IosLayout.BAR_STEP * i, y, 1.7f, ink);
         }
     }
 
@@ -150,9 +150,9 @@ final class IosIcons {
 
     private void wifi(Canvas c, int arcs, int fg, int track, boolean vpn) {
         ink.setStyle(Paint.Style.STROKE);
-        ink.setStrokeWidth(2.65f);
+        ink.setStrokeWidth(IosLayout.WIFI_STROKE);
         for (int i = 3; i >= 2; i--) {
-            float r = i == 3 ? 10.65f : 6.4f;
+            float r = i == 3 ? IosLayout.WIFI_RADIUS : 6.4f;
             ink.setColor(arcs >= i ? fg : track);
             c.drawArc(8.5f - r, 5.9f - r, 8.5f + r, 5.9f + r, 229, 82, false, ink);
         }

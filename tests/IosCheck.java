@@ -25,6 +25,19 @@ public final class IosCheck {
         check(def.signal == .9f && def.wifi == .9f && def.rat == .9f && def.battery == .9f, "90% overall default");
         check(Math.abs(standard.width(true) - 64.8f) < .001f
                 && Math.abs(standard.width(false) - 44.1f) < .001f, "default geometry");
+        // V2425A: the VPN slot ends 11 px before the native container edge at 560 dpi.
+        for (int inset : new int[]{0, 7, 11, 15, 21}) {
+            float wifiGap = inset - 14 + standard.leadingPadding(true, true, 3.5f, 139, inset, -14, -14);
+            check(Math.abs(wifiGap - 16.2f) < .2f, "match visible Wi-Fi gap");
+            check(Math.abs(wifiGap - (inset - 14 + standard.leadingPadding(true, true, 3.5f, 124, inset, -14, -14))) < .01f,
+                    "lockscreen and top bar match");
+            float mobileGap = inset - 14 + standard.leadingPadding(true, false, 3.5f, 139, inset, -14, -14);
+            check(Math.abs(mobileGap - 12.44f) < .1f, "cellular slot");
+            float manual = inset - 7 + standard.leadingPadding(true, true, 3.5f, 139, inset, -7, -14);
+            check(Math.abs(manual - wifiGap - 7) < .01f, "manual gap applied once");
+            check(inset - 42 + standard.leadingPadding(false, false, 3.5f, 139, inset, -42, -14) >= 3.5f,
+                    "minimum gap with negative margin");
+        }
         check(SbDataSim.choose(1, 2, 2) == 1, "actual route wins over stale defaults");
         check(SbDataSim.choose(2, 1, 1) == 2, "cellular to cellular");
         check(SbDataSim.choose(-1, 2, 1) == 2, "active data fallback");
@@ -107,6 +120,8 @@ public final class IosCheck {
                 IosLayout.Row tight = l.new Row(roam, charge, true, 100);
                 check(wide.width(true) >= tight.width(true) && tight.width(true) > tight.width(false), "tier widths");
                 for (IosLayout.Row row : new IosLayout.Row[]{wide, tight}) {
+                    float startGap = 11 - 14 + row.leadingPadding(true, true, 3.5f, 36, 11, -14, -14);
+                    check(startGap >= 3.49f && startGap <= 21.01f, "bounded system icon gap");
                     check(row.wifiStart >= .99f && row.wifiStart + 17 * l.wifi <= row.slot - .99f, "Wi-Fi clearance");
                     check(!l.showType || row.ratStart >= .99f && row.ratStart + IosLayout.RAT_WIDTH * l.rat <= row.slot - .99f, "RAT clearance");
                     check(row.showR == (l.roaming && roam) && row.outsideBolt == (!l.inlineBolt && charge), "optional marks");
