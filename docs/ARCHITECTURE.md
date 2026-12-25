@@ -1,4 +1,4 @@
-# FucSuperX 架构说明（v4.4.0）
+# FucSuperX 架构说明（v4.4.1）
 
 包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（45 个 Java 文件）。
 
@@ -140,7 +140,7 @@ flowchart TB
 
 | 类 | 所在 ClassLoader | 职责 |
 | --- | --- | --- |
-| `NcHeader` | SystemUI 插件 | 将通知中心 `VivoQSHeader` 改为 iOS 式居中大号时钟与单行/农历日期、自定义字体/字重与下移偏移；虚拟化头栏透明度配合文字玻璃避免下拉闪变 |
+| `NcHeader` | SystemUI 插件 | 在 `VivoQSHeader` 测量前合并日期与星期，竖屏单行日期可独立于大号居中开关生效。支持农历、时钟字体、字重与下移偏移，配合文字玻璃处理头栏透明度 |
 | `NcTextGlass` / `NcTextGlassShader` | SystemUI 插件 | 在时钟/日期笔画内渲染液态玻璃字形材质与平滑揭示过渡 |
 | `NcTopBlur` | SystemUI 主进程 | 配合 `NcHeader` 延长 `top_blur_view` 及通知列表材质渐变高度，按上滑距离渐入 |
 | `NcLand` | SystemUI 主进程 | 横屏分栏布局（左侧/右侧半屏时间日期 + 另一侧通知列表，按挖孔对称留白） |
@@ -149,10 +149,11 @@ flowchart TB
 
 ## 5. 状态栏子系统
 
-- `SbAlignment` 根据原生图标可见区域的中心中位数对齐内容与玻璃背景。`SbWifiGeometry` 定义三种 Wi-Fi 轮廓，`SbWifi` 缓存绘制路径。iOS 样式继续由 `IosIcons`、`IosLayout` 和 `IosClock` 负责。两条双卡显示路径通过 `SbDataSim` 确定实际数据卡。
+- `SbAlignment` 根据原生图标可见区域的中心中位数对齐内容与玻璃背景。`SbWifiGeometry` 定义三种 Wi-Fi 轮廓，`SbWifi` 缓存绘制路径。iOS 样式继续由 `IosIcons`、`IosLayout` 和 `IosClock` 负责。iOS 与经典双卡堆叠通过 `SbDataSim` 监听默认数据订阅，按物理卡槽排列信号，分别处理信号排序和制式归属。
+- `SbSignalStack` 在每个状态栏容器中识别可见槽。经典模式合并两个不同订阅的 `mobile` 视图。精简模式保留 `vivo_stacked_mobile`，只在双实体卡时按需修改独立的 `vivo_simple_network_type`。切换或停用时还原图标。见[官方实现与验证范围](OriginOS-17.0.10-signal.md)。
 
 - **状态栏液态玻璃胶囊（`SbCapsule` / `SbGlyph` / `SbReadouts`）**：
-  - 挂载于 `PhoneStatusBarView`（及可选 `VivoKeyguardStatusBarView` 锁屏同步），将 `network_speed` / `mobile` / `wifi` / `airplane` 加入 `StatusIconContainer` 忽略槽位并隐藏原生电池（可选拦截 `Clock` 将时间移入右侧）。
+  - 挂载于 `PhoneStatusBarView`（及可选 `VivoKeyguardStatusBarView` 锁屏同步），将 `mobile` / `wifi` / `airplane`、新版精简模式的四个网络槽及按需接管的 `network_speed` 加入 `StatusIconContainer` 忽略槽位并隐藏原生电池（可选拦截 `Clock` 将时间移入右侧）。恢复时仅移除模块加入的槽位。
   - 自绘电量信号圆环（`SbGlyph`：圆环/三层环/双侧点/自定义）、网速与电池温度读数（`SbReadouts`）及独立液态玻璃背景；网速支持在自定义单行与系统原生双行样式间热切换。图标大小 10–35 dp，自定义样式支持电量衰减方向、槽位大小（50%–125%）、胶囊上沿槽与 R 角圆润度（0%–200%）；可选将 VPN 状态合并到主 Wi-Fi 或移动数据制式图标（无可用槽位时保留原生 VPN 图标）。
   - 当原子岛展开造成空间挤压时，按优先级渐进隐藏次要图标 → 温度 → 网速 → 右侧时间（单窄胶囊下保留网速 + 温度），确保电池圆环不缩水且不越界。
 - **原生状态栏双卡信号堆叠（`SbSignalStack`）**：

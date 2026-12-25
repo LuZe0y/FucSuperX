@@ -38,15 +38,51 @@ public final class IosCheck {
             check(inset - 42 + standard.leadingPadding(false, false, 3.5f, 139, inset, -42, -14) >= 3.5f,
                     "minimum gap with negative margin");
         }
-        check(SbDataSim.choose(1, 2, 2) == 1, "actual route wins over stale defaults");
-        check(SbDataSim.choose(2, 1, 1) == 2, "cellular to cellular");
-        check(SbDataSim.choose(-1, 2, 1) == 2, "active data fallback");
-        check(SbDataSim.choose(-1, Integer.MAX_VALUE, 1) == 1, "configured data fallback");
+        check(SbDataSim.choose(1, 1, 2) == 2, "new default wins before route handoff");
+        check(SbDataSim.choose(2, 2, 1) == 1, "temporary secondary data connection");
+        check(SbDataSim.choose(-1, 2, 1) == 1, "VPN or Wi-Fi with temporary active SIM");
+        check(SbDataSim.choose(-1, Integer.MAX_VALUE, 1) == 1, "only default available");
+        check(SbDataSim.choose(2, 1, -1) == -1, "ambiguous handoff");
+        check(SbDataSim.choose(2, -1, -1) == 2, "only cellular route");
+        check(SbDataSim.choose(-1, 1, Integer.MAX_VALUE) == 1, "only active SIM");
         check(SbDataSim.choose(-1, -1, -1) == -1, "unknown data SIM");
+        check(SbDataSim.compareSlots(1, 2, 0, 7) > 0, "physical order before subscription IDs");
+        check(SbDataSim.compareSlots(-1, 1, 1, 2) > 0, "unknown slot last");
+        check(SbDataSim.compareSlots(-1, 1, -1, 2) < 0, "stable fallback");
+        check(SbDataSim.level(-1) == 0 && SbDataSim.level(3) == 3 && SbDataSim.level(5) == 4, "signal bounds");
+        check(!SbDataSim.dual(2, 2) && !SbDataSim.dual(2, Integer.MAX_VALUE), "invalid dual SIM");
         check(SbDataSim.matchingView(1, 2, 1) == 1, "reversed order");
         check(SbDataSim.matchingView(1, 1, 2) == 0, "first SIM");
         check(SbDataSim.matchingView(1, -1, 2) == -1, "no cross-SIM fallback");
         check(SbDataSim.matchingView(2, 2, 2) == -1, "ambiguous views");
+        check(SbDataSim.matchingView(2, -1, 2) == -1, "incomplete pair");
+        SbDataSim.Display first = new SbDataSim.Display(), second = new SbDataSim.Display();
+        first.label = "5GA";
+        check(first.visibleLabel().isEmpty(), "wait for service");
+        first.inService = true;
+        check(first.visibleLabel().equals("5GA"), "display info before service");
+        second.inService = true;
+        check(second.visibleLabel().isEmpty(), "switch waits for new subscription");
+        second.label = "4G";
+        first.label = "3G";
+        check(second.visibleLabel().equals("4G"), "late update is isolated");
+        second.dataEnabled = false;
+        check(second.visibleLabel().isEmpty(), "mobile data disabled");
+        SbDataSim.Display rebound = new SbDataSim.Display();
+        rebound.inService = true;
+        check(rebound.visibleLabel().isEmpty(), "A-B-A starts clean");
+        check(SbSignalStack.NetworkType.forSimple(true, false, 100, "sys") == SbSignalStack.NetworkType.NATIVE,
+                "preserve native simple mode");
+        check(SbSignalStack.NetworkType.forSimple(false, true, 110, "lock") == SbSignalStack.NetworkType.NATIVE,
+                "leave single, virtual and satellite rows alone");
+        check(SbSignalStack.NetworkType.forSimple(true, true, 110, "lock") == SbSignalStack.NetworkType.HIDE,
+                "hide type overrides style");
+        check(SbSignalStack.NetworkType.forSimple(true, false, 110, "sys") == SbSignalStack.NetworkType.CUSTOM
+                && SbSignalStack.NetworkType.forSimple(true, false, 100, "lock") == SbSignalStack.NetworkType.CUSTOM,
+                "simple type scale and font");
+        check("5GA".equals(SbSignalStack.NetworkType.label("vivo_ic_5g_a_mobiledata_simple"))
+                && "4G+".equals(SbSignalStack.NetworkType.label("vivo_ic_4g_plus_mobiledata_simple"))
+                && SbSignalStack.NetworkType.label("ic_sat_mobiledata") == null, "simple resources");
         check("5G".equals(SbDataSim.resolveLabel("5G", "4G")), "stale 4G");
         check("4G".equals(SbDataSim.resolveLabel("4G", "5G")), "stale 5G");
         check("5GA".equals(SbDataSim.resolveLabel("5G", "5GA")), "vivo 5GA");

@@ -118,9 +118,8 @@ final class SbCapsule {
     private static final String SLOT_NETWORK_SPEED = "network_speed";
     private static final String SLOT_VPN = "vpn";
     /** 由胶囊接管、从图标容器隐藏的槽位（原生网速模式下动态放行 network_speed）。 */
-    private static final String[] HIDE_WITH_SPEED = {SLOT_NETWORK_SPEED, "mobile", "wifi", "airplane"};
-    private static final String[] HIDE_WITHOUT_SPEED = {"mobile", "wifi", "airplane"};
-    private static final String ACTION_DDS = "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED";
+    private static final String[] HIDE_NETWORK = {"mobile", "wifi", "airplane", SbSignalStack.STACKED,
+            SbSignalStack.SIMPLE_TYPE, SbSignalStack.VIRTUAL_ONE, SbSignalStack.VIRTUAL_OTHER};
     private static final int CT = 2;
     private static final int TONE_DARK = 0x1C1C20, TONE_LIGHT = 0xF4F4F7;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -174,6 +173,7 @@ final class SbCapsule {
     private Field fIgnored, fIsland, fAvoidTx, fSafetyMargin, fLayoutStates;
     private Field fStateVis, fStateX, fStateAlpha, fStateIslandAnim;
     private Method mIconVisible, mSlot, mGetViewState;
+    private int iconStateTag;
     private Method mGetTint, mInAreas;
     private WeakReference<View> wPsbv = new WeakReference<>(null), wBattery = new WeakReference<>(null),
             wClock = new WeakReference<>(null), wEndSide = new WeakReference<>(null),
@@ -499,6 +499,7 @@ final class SbCapsule {
     private void attach(View psbv) {
         if (wPsbv.get() == psbv) return;
         Resources res = psbv.getResources();
+        iconStateTag = res.getIdentifier("status_bar_view_state_tag", "id", SYSUI);
         int idSys = res.getIdentifier("system_icons", "id", SYSUI);
         int idIcons = res.getIdentifier("statusIcons", "id", SYSUI);
         int idBattery = res.getIdentifier("battery", "id", SYSUI);
@@ -965,7 +966,12 @@ final class SbCapsule {
     }
 
     private Object viewStateOf(ViewGroup icons, View child) {
-        if (mGetViewState == null || child == null) return null;
+        if (child == null) return null;
+        if (iconStateTag != 0) {
+            Object state = child.getTag(iconStateTag);
+            if (state != null) return state;
+        }
+        if (mGetViewState == null) return null;
         try {
             Object target = Modifier.isStatic(mGetViewState.getModifiers()) ? null : icons;
             return mGetViewState.invoke(target, child);
@@ -1069,14 +1075,16 @@ final class SbCapsule {
         if (set == null) return;
         boolean changed = false;
         if (hide) {
-            String[] slots = hideSpeed ? HIDE_WITH_SPEED : HIDE_WITHOUT_SPEED;
-            for (String s : slots) {
+            for (String s : HIDE_NETWORK) {
                 if (set.add(s)) {
                     added.add(s);
                     changed = true;
                 }
             }
-            if (!hideSpeed && added.remove(SLOT_NETWORK_SPEED)) {
+            if (hideSpeed && set.add(SLOT_NETWORK_SPEED)) {
+                added.add(SLOT_NETWORK_SPEED);
+                changed = true;
+            } else if (!hideSpeed && added.remove(SLOT_NETWORK_SPEED)) {
                 changed |= set.remove(SLOT_NETWORK_SPEED);
             }
             if (hideVpn) {
@@ -1099,6 +1107,7 @@ final class SbCapsule {
 
     private void attachKeyguard(View header, Class<?> iconContainerClass) {
         Resources res = header.getResources();
+        iconStateTag = res.getIdentifier("status_bar_view_state_tag", "id", SYSUI);
         View row = header.findViewById(res.getIdentifier("system_icons", "id", SYSUI));
         View icons = header.findViewById(res.getIdentifier("statusIcons", "id", SYSUI));
         View battery = header.findViewById(res.getIdentifier("battery", "id", SYSUI));
@@ -1835,9 +1844,6 @@ final class SbCapsule {
                     case Intent.ACTION_AIRPLANE_MODE_CHANGED:
                         readAirplane();
                         break;
-                    case ACTION_DDS:
-                        if (dataSim != null) dataSim.readRoute();
-                        break;
                     case android.media.AudioManager.RINGER_MODE_CHANGED_ACTION:
                     case android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED:
                     case android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED:
@@ -1969,12 +1975,14 @@ final class SbCapsule {
 
             @Override
             public void onSignalStrengthsChanged(SignalStrength s) {
-                lv = Math.max(0, Math.min(4, s.getLevel()));
+                if (!listening || !sims.contains(this)) return;
+                lv = SbDataSim.level(s.getLevel());
                 invalidate();
             }
 
             @Override
             public void onServiceStateChanged(ServiceState ss) {
+                if (!listening || !sims.contains(this)) return;
                 inService = ss.getState() == ServiceState.STATE_IN_SERVICE;
                 roaming = ss.getRoaming();
                 networkChanged();
@@ -2018,7 +2026,6 @@ final class SbCapsule {
             }
             f.addAction(WifiManager.RSSI_CHANGED_ACTION);
             f.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
-            f.addAction(ACTION_DDS);
             f.addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED);
             readAirplane();
             try {
@@ -2262,8 +2269,13 @@ final class SbCapsule {
                 List<SubscriptionInfo> l = sm == null ? null : sm.getActiveSubscriptionInfoList();
                 if (l != null) {
                     List<SubscriptionInfo> s = new ArrayList<>(l);
-                    s.sort((a, b) -> Integer.compare(a.getSimSlotIndex(), b.getSimSlotIndex()));
-                    for (SubscriptionInfo si : s) if (ids.size() < 2) ids.add(si.getSubscriptionId());
+                    s.sort((a, b) -> SbDataSim.compareSlots(a.getSimSlotIndex(), a.getSubscriptionId(),
+                            b.getSimSlotIndex(), b.getSubscriptionId()));
+                    for (SubscriptionInfo si : s) {
+                        int id = si.getSubscriptionId();
+                        if (SbDataSim.valid(id) && !ids.contains(id)) ids.add(id);
+                        if (ids.size() == 2) break;
+                    }
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "sb capsule subscriptions failed", t);
@@ -2491,7 +2503,6 @@ final class SbCapsule {
             case TelephonyManager.NETWORK_TYPE_NR:
                 return "5G";
             case TelephonyManager.NETWORK_TYPE_LTE:
-            case TelephonyManager.NETWORK_TYPE_IWLAN:
                 return "4G";
             case TelephonyManager.NETWORK_TYPE_UMTS:
             case TelephonyManager.NETWORK_TYPE_HSDPA:

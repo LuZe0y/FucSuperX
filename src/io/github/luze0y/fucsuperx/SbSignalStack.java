@@ -1,6 +1,5 @@
 package io.github.luze0y.fucsuperx;
 
-import android.content.ContentResolver;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
@@ -17,9 +16,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.telephony.SubscriptionManager;
-import android.telephony.TelephonyManager;
 import android.util.Log;
 import android.util.SparseArray;
 import android.view.Gravity;
@@ -85,6 +82,11 @@ final class SbSignalStack {
     private static final String VIVO_SIGNAL = "com.vivo.systemui.statusbar.network.VivoMobileSignal";
     private static final String ANIM_IV = "com.android.systemui.statusbar.AnimatedImageView";
     private static final String SLOT_MOBILE = "mobile";
+    // OriginOS 17.0.10 的精简模式按功能拆槽，不再给每张实体卡分配一个 mobile。
+    static final String STACKED = "vivo_stacked_mobile";
+    static final String SIMPLE_TYPE = "vivo_simple_network_type";
+    static final String VIRTUAL_ONE = "vivo_simple_virtual_mobile_one";
+    static final String VIRTUAL_OTHER = "vivo_simple_virtual_mobile_other";
     private static final String SLOT_WIFI = "wifi";
     private static final String FONT_SYS = "sys";
     private static final String FONT_LOCK = "lock";
@@ -142,6 +144,7 @@ final class SbSignalStack {
     private Field fDisplayLevel;
     private Field fTargetLevel;
     private Field fIsVirtual;
+    private Field fIsStacked;
     private Field fDrawableId;
     private Field fImageViewResource;
     private Method mGetSlot;
@@ -159,6 +162,7 @@ final class SbSignalStack {
     // 资源 ID 缓存（首次定位容器时解析一次）
     private int idMobileSignal;
     private int idMobileType;
+    private int idSimpleType, idRow1, idRow2;
     private int idMobileHd;
     private int idMobileRoaming;
     private int idMobileRoamingSpace;
@@ -168,9 +172,9 @@ final class SbSignalStack {
     private int idStatusBarViewStateTag;
     private boolean idsResolved;
 
-    // 跟踪状态（均由主线程维护；hiddenSecondary 同步化以防任意跨线程只读访问）
+    // 跟踪状态（均由主线程维护；hiddenIcons 同步化以防任意跨线程只读访问）
     private final WeakHashMap<ViewGroup, ContainerState> containers = new WeakHashMap<>();
-    private final Set<View> hiddenSecondary = Collections.synchronizedSet(
+    private final Set<View> hiddenIcons = Collections.synchronizedSet(
             Collections.newSetFromMap(new WeakHashMap<>()));
     private final WeakHashMap<View, SignalRecord> signalRecords = new WeakHashMap<>();
     private final WeakHashMap<ImageView, WeakReference<ViewGroup>> trackedAuxViews = new WeakHashMap<>();
@@ -181,11 +185,6 @@ final class SbSignalStack {
     private volatile boolean hasTrackedAux;
     private volatile boolean hasBlockedInout;
     private volatile boolean hasTrackedTypeVis;
-
-    // 默认网络监听（判断当前是否实际走移动数据网络）
-    private TelephonyManager baseTm;
-    private TelephonyManager cachedSubTm;
-    private int cachedSubTmId = Integer.MIN_VALUE;
 
     // 重入守卫（主线程）
     private boolean bypassVisibleCheck;
@@ -264,6 +263,7 @@ final class SbSignalStack {
         mGetSlot = findMethod(clsModernView, "getSlot");
         mIsIconVisible = findMethod(clsModernView, "isIconVisible");
         mIsIconBlocked = findMethod(clsModernView, "isIconBlocked");
+        if (mIsIconBlocked == null) mIsIconBlocked = mDispIsIconBlocked;
         if (mGetSlot == null || mIsIconVisible == null) {
             throw new NoSuchMethodException("ModernStatusBarView slot/visibility methods missing");
         }
@@ -278,6 +278,7 @@ final class SbSignalStack {
         fDisplayLevel = findField(clsVivoSignal, "mDisplayLevel");
         fTargetLevel = findField(clsVivoSignal, "mTargetLevel");
         fIsVirtual = findField(clsVivoSignal, "mIsVirtual");
+        fIsStacked = findField(clsVivoSignal, "mIsStacked");
         try {
             Class<?> clsAnimIv = cl.loadClass(ANIM_IV);
             fDrawableId = findField(clsAnimIv, "mDrawableId");
@@ -305,7 +306,8 @@ final class SbSignalStack {
                 try {
                     // 兼容 SbCapsule.onMeasure 位于内层 hook 时在 chain.proceed() 中补回 "mobile" 忽略槽位
                     ContainerState st = containers.get(container);
-                    if (st != null && st.active && isMobileIgnored(container)) {
+                    if (st != null && ((st.active && isSlotIgnored(container, SLOT_MOBILE))
+                            || (st.simpleSlot != null && isSlotIgnored(container, SIMPLE_TYPE)))) {
                         restoreContainer(container, st, "ignored-post-measure");
                         scheduleSync(container);
                     }
@@ -395,7 +397,7 @@ final class SbSignalStack {
         // Hook 3: ModernStatusBarView.isIconVisible()
         module.hook(mIsIconVisible).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
             Object self = chain.getThisObject();
-            if (!bypassVisibleCheck && self instanceof View && hiddenSecondary.contains(self)) {
+            if (!bypassVisibleCheck && self instanceof View && hiddenIcons.contains(self)) {
                 return Boolean.FALSE;
             }
             return chain.proceed();
@@ -430,7 +432,8 @@ final class SbSignalStack {
                 ImageView iv = (ImageView) self;
                 int resId = chain.getArg(0) instanceof Integer ? (Integer) chain.getArg(0) : 0;
 
-                boolean isTypeView = idMobileType != 0 && iv.getId() == idMobileType;
+                boolean isTypeView = (idMobileType != 0 && iv.getId() == idMobileType)
+                        || (idSimpleType != 0 && iv.getId() == idSimpleType);
                 if (isTypeView) {
                     if (resId != 0) {
                         typeResIds.put(iv, resId);
@@ -535,7 +538,6 @@ final class SbSignalStack {
         if (!enabled && dataSim != null) {
             dataSim.detach(dataChanged);
             dataSim = null;
-            cachedSubTm = null;
         }
         hideType = "1".equals(Conf.get(PROP_HIDE_TYPE, "0").trim());
         typeScale = parseTypeScale(Conf.get(PROP_TYPE_SCALE, String.valueOf(TYPE_SCALE_DEFAULT)));
@@ -695,13 +697,11 @@ final class SbSignalStack {
 
     private void monitorData(Context context) {
         if (dataSim != null) return;
-        baseTm = context.getSystemService(TelephonyManager.class);
         dataSim = SbDataSim.attach(context, dataChanged);
     }
 
-    private boolean isCellularDataActive(ViewGroup container, int id) {
-        return dataSim != null && dataSim.cellular() && !hasVisibleWifiSlot(container)
-                && isMobileDataSettingEnabled(container.getContext(), id);
+    private boolean isCellularDataActive(ViewGroup container) {
+        return dataSim != null && dataSim.cellular() && !hasVisibleWifiSlot(container);
     }
 
     private boolean hasVisibleWifiSlot(ViewGroup container) {
@@ -715,35 +715,6 @@ final class SbSignalStack {
             }
         }
         return false;
-    }
-
-    private boolean isMobileDataSettingEnabled(Context ctx, int dds) {
-        if (baseTm != null) {
-            try {
-                TelephonyManager tm = baseTm;
-                if (dds >= 0) {
-                    if (cachedSubTm == null || cachedSubTmId != dds) {
-                        cachedSubTm = baseTm.createForSubscriptionId(dds);
-                        cachedSubTmId = dds;
-                    }
-                    if (cachedSubTm != null) tm = cachedSubTm;
-                }
-                return tm.isDataEnabled();
-            } catch (Throwable ignored) {
-            }
-        }
-        if (ctx != null) {
-            try {
-                ContentResolver cr = ctx.getContentResolver();
-                if (dds >= 0) {
-                    int subVal = Settings.Global.getInt(cr, "mobile_data" + dds, -1);
-                    if (subVal >= 0) return subVal != 0;
-                }
-                return Settings.Global.getInt(cr, "mobile_data", 1) != 0;
-            } catch (Throwable ignored) {
-            }
-        }
-        return true;
     }
 
     private void refreshAll() {
@@ -839,18 +810,20 @@ final class SbSignalStack {
         if (!enabled) {
             return restoreContainer(container, st, "disabled");
         }
-        if (isMobileIgnored(container)) {
-            return restoreContainer(container, st, "ignored");
-        }
-        monitorData(container.getContext());
-
-        // 零分配扫描容器内所有原始可见的 ModernStatusBarMobileView(slot="mobile")
+        // 模式切换时经典与精简视图可能短暂共存。以当前容器实际显示的槽为准。
+        View stacked = null, simpleType = null;
         View first = null;
         View second = null;
         int count = 0;
         int n = container.getChildCount();
         for (int i = 0; i < n; i++) {
             View child = container.getChildAt(i);
+            if (idRow1 != 0 && clsModernView.isInstance(child) && !clsMobileView.isInstance(child)) {
+                String slot = getSlot(child);
+                if (STACKED.equals(slot) && origIconVisible(child) && !isIconBlocked(child)) stacked = child;
+                if (SIMPLE_TYPE.equals(slot)) simpleType = child;
+                continue;
+            }
             if (!clsMobileView.isInstance(child)) continue;
             if (!SLOT_MOBILE.equals(getSlot(child))) continue;
             if (!origIconVisible(child)) continue;
@@ -860,22 +833,30 @@ final class SbSignalStack {
                 first = child;
             } else if (count == 2) {
                 second = child;
-            } else {
-                break;
             }
         }
 
-        if (count != 2 || first == null || second == null) {
-            return restoreContainer(container, st, "count=" + count);
+        if (stacked != null) {
+            boolean changed = restoreClassic(container, st, "native-stack");
+            return syncSimple(container, st, stacked, simpleType) | changed;
         }
+        boolean layoutChanged = restoreSimple(st);
+        if (isSlotIgnored(container, SLOT_MOBILE)) {
+            return restoreClassic(container, st, "ignored") | layoutChanged;
+        }
+        if (count != 2 || first == null || second == null) {
+            return restoreClassic(container, st, "not-dual") | layoutChanged;
+        }
+        int id1 = getSubId(first), id2 = getSubId(second);
+        if (!SbDataSim.dual(id1, id2))
+            return restoreClassic(container, st, "subscriptions-changing") | layoutChanged;
+        monitorData(container.getContext());
 
-        if (shouldSwapOrder(first, second)) {
+        if (SbDataSim.compareSlots(safeSlotIndex(id1), id1, safeSlotIndex(id2), id2) > 0) {
             View tmp = first;
             first = second;
             second = tmp;
         }
-
-        boolean layoutChanged = false;
 
         // 若宿主或副卡视图实例发生更换，先完整还原旧宿主与旧副卡
         if (st.active && (st.primaryView != first || st.secondaryView != second)) {
@@ -887,12 +868,12 @@ final class SbSignalStack {
                 return layoutChanged;
             }
             st.active = true;
-            hiddenSecondary.add(second);
+            hiddenIcons.add(second);
             layoutChanged = true;
             Log.i(TAG, "sb signal stack: active top=" + isTopBar(container)
                     + " kg=" + isKeyguardBar(container)
                     + " sub1=" + getSubId(first) + " sub2=" + getSubId(second));
-        } else if (hiddenSecondary.add(second)) {
+        } else if (hiddenIcons.add(second)) {
             layoutChanged = true;
         }
 
@@ -902,6 +883,97 @@ final class SbSignalStack {
 
         layoutChanged |= syncAuxViews(container, st, containerW);
         return layoutChanged;
+    }
+
+    /** 原生精简模式自行处理信号、卡序、卫星、无服务和制式显隐。仅对双实体卡应用用户的制式设置。 */
+    private boolean syncSimple(ViewGroup container, ContainerState st, View stacked, View slot) {
+        if (slot == null || isSlotIgnored(container, STACKED) || isSlotIgnored(container, SIMPLE_TYPE)) {
+            return restoreSimple(st);
+        }
+        NetworkType action = NetworkType.forSimple(isStackedRow(stacked, idRow1) && isStackedRow(stacked, idRow2),
+                hideType, typeScale, typeFont);
+        if (action == NetworkType.NATIVE) return restoreSimple(st);
+        boolean changed = st.simpleSlot != slot && restoreSimple(st);
+        st.simpleSlot = slot;
+        if (action == NetworkType.HIDE) {
+            changed |= restoreSimpleImage(st);
+            return hiddenIcons.add(slot) | changed;
+        }
+        changed |= hiddenIcons.remove(slot);
+        ImageView image = findImageView(slot, idSimpleType);
+        if (image != st.simpleImage) changed |= restoreSimpleImage(st);
+        if (image == null || !origIconVisible(slot) || isIconBlocked(slot)) {
+            return restoreSimpleImage(st) | changed;
+        }
+        // 不猜测这张图属于第几张卡。SimpleNetworkTypeView 已按默认数据卡解析出唯一资源。
+        Drawable current = image.getDrawable();
+        if (current == null) return restoreSimpleImage(st) | changed;
+        if (current != st.networkTypeDrawable) {
+            // AnimatedImageView 在 setImageDrawable 后把 hashCode 写入 mDrawableId。
+            int resource = readTypeResId(image);
+            if (resource == 0) resource = readFieldInt(image, fDrawableId, 0);
+            String label = resolveNetworkLabel(image.getResources(), resource);
+            if (label == null) return restoreSimpleImage(st) | changed;
+            st.simpleOriginalResId = resource;
+            st.simpleOriginal = current;
+            st.simpleImage = image;
+            registerAuxView(image, container);
+            if (st.networkTypeDrawable == null)
+                st.networkTypeDrawable = new NetworkTypeDrawable(image.getResources().getDisplayMetrics().density);
+            st.networkTypeDrawable.setLabel(label);
+            changed = true;
+        }
+        NetworkTypeDrawable text = st.networkTypeDrawable;
+        int width = text.getIntrinsicWidth(), height = text.getIntrinsicHeight();
+        text.updateDensity(image.getResources().getDisplayMetrics().density);
+        resolveTypeFont(container, resolvedFontScratch);
+        changed |= text.setStyle(typeScale, resolvedFontScratch.typeface, resolvedFontScratch.variationSettings);
+        // wrap_content 的 ImageView 会缓存固有尺寸。仅尺寸变化时重新挂载，避免重复测量。
+        boolean resized = width != text.getIntrinsicWidth() || height != text.getIntrinsicHeight();
+        if (current != text || resized) {
+            if (current == text) image.setImageDrawable(null);
+            resetAnimatedDrawableId(image);
+            image.setImageDrawable(text);
+            if (image.getImageTintList() != null) text.setTintList(image.getImageTintList());
+            if (image.getColorFilter() != null) text.setColorFilter(image.getColorFilter());
+            changed = true;
+        }
+        return changed;
+    }
+
+    private boolean isStackedRow(View root, int id) {
+        View row = id == 0 ? null : root.findViewById(id);
+        return row != null && row.getVisibility() == View.VISIBLE && readFieldBool(row, fIsStacked);
+    }
+
+    private boolean restoreSimpleImage(ContainerState st) {
+        ImageView image = st.simpleImage;
+        if (image == null) return false;
+        trackedAuxViews.remove(image);
+        hasTrackedAux = !trackedAuxViews.isEmpty();
+        // 绑定器可能刚刚更新了制式，绝不把旧资源覆盖回去。
+        boolean replaced = image.getDrawable() == st.networkTypeDrawable;
+        if (replaced) {
+            resetAnimatedDrawableId(image);
+            inInternalAuxUpdate = true;
+            try {
+                image.setImageResource(st.simpleOriginalResId);
+                if (image.getDrawable() == null) image.setImageDrawable(st.simpleOriginal);
+            } finally {
+                inInternalAuxUpdate = false;
+            }
+        }
+        st.simpleImage = null;
+        st.simpleOriginal = null;
+        st.simpleOriginalResId = 0;
+        return replaced;
+    }
+
+    private boolean restoreSimple(ContainerState st) {
+        if (st.simpleSlot == null) return false;
+        boolean changed = hiddenIcons.remove(st.simpleSlot);
+        st.simpleSlot = null;
+        return restoreSimpleImage(st) | changed;
     }
 
     private boolean bindViews(ViewGroup container, ContainerState st, View primary, View secondary) {
@@ -1134,8 +1206,8 @@ final class SbSignalStack {
             int sub2 = getSubId(st.secondaryView);
             int dds = dataSim == null ? -1 : dataSim.id();
             int source = SbDataSim.matchingView(dds, sub1, sub2);
-            boolean userAllowType = !hideType && isCellularDataActive(container, dds)
-                    && (source >= 0 || !dataSim.label().isEmpty());
+            boolean userAllowType = !hideType && source >= 0 && isCellularDataActive(container)
+                    && (!dataSim.label().isEmpty() || dataSim.allowNativeFallback());
 
             if (!userAllowType) {
                 // 手动隐藏开关开启、连接 Wi-Fi 或关闭移动数据：一律隐藏 #mobile_type 并清零临时挤压态
@@ -1360,11 +1432,15 @@ final class SbSignalStack {
     }
 
     private boolean restoreContainer(ViewGroup container, ContainerState st, String reason) {
+        return restoreSimple(st) | restoreClassic(container, st, reason);
+    }
+
+    private boolean restoreClassic(ViewGroup container, ContainerState st, String reason) {
         if (!st.active) {
             st.squeezeHideType = false;
             st.squeezeFallbackMinAvailW = 0f;
             st.lastAvailW = Float.NaN;
-            if (st.secondaryView != null && hiddenSecondary.remove(st.secondaryView)) {
+            if (st.secondaryView != null && hiddenIcons.remove(st.secondaryView)) {
                 st.secondaryView = null;
                 return true;
             }
@@ -1373,7 +1449,7 @@ final class SbSignalStack {
 
         boolean changed = false;
         if (st.secondaryView != null) {
-            changed |= hiddenSecondary.remove(st.secondaryView);
+            changed |= hiddenIcons.remove(st.secondaryView);
         }
 
         // 先解除 #mobile_type 可见性拦截登记，再完整还原 #mobile_type 全部原状态
@@ -1598,15 +1674,6 @@ final class SbSignalStack {
         return readFieldBool(container, fIsKeyguardStatusBar);
     }
 
-    private boolean isMobileIgnored(ViewGroup container) {
-        try {
-            Object obj = fIgnoredSlots.get(container);
-            return obj instanceof Collection<?> && ((Collection<?>) obj).contains(SLOT_MOBILE);
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
     private String getSlot(View v) {
         try {
             Object r = mGetSlot.invoke(v);
@@ -1650,20 +1717,6 @@ final class SbSignalStack {
         } catch (Throwable ignored) {
         }
         return -1;
-    }
-
-    private boolean shouldSwapOrder(View a, View b) {
-        int subA = getSubId(a);
-        int subB = getSubId(b);
-        int slotA = safeSlotIndex(subA);
-        int slotB = safeSlotIndex(subB);
-        if (slotA >= 0 && slotB >= 0 && slotA != slotB) {
-            return slotA > slotB;
-        }
-        if (subA >= 0 && subB >= 0 && subA != subB) {
-            return subA > subB;
-        }
-        return false;
     }
 
     private static int safeSlotIndex(int subId) {
@@ -1712,6 +1765,9 @@ final class SbSignalStack {
         Resources res = anchor.getResources();
         idMobileSignal = res.getIdentifier("mobile_signal", "id", SYSUI);
         idMobileType = res.getIdentifier("mobile_type", "id", SYSUI);
+        idSimpleType = res.getIdentifier("vivo_simple_network_type_icon", "id", SYSUI);
+        idRow1 = res.getIdentifier("vivo_stacked_mobile_row1", "id", SYSUI);
+        idRow2 = res.getIdentifier("vivo_stacked_mobile_row2", "id", SYSUI);
         idMobileHd = res.getIdentifier("vivo_mobile_hd", "id", SYSUI);
         idMobileRoaming = res.getIdentifier("mobile_roaming", "id", SYSUI);
         idMobileRoamingSpace = res.getIdentifier("mobile_roaming_space", "id", SYSUI);
@@ -2050,38 +2106,48 @@ final class SbSignalStack {
         String label = null;
         try {
             String entry = res.getResourceEntryName(resId);
-            label = mapEntryNameToLabel(entry);
+            label = NetworkType.label(entry);
         } catch (Throwable ignored) {
         }
         typeLabelCache.put(resId, label != null ? label : LABEL_UNKNOWN);
         return label;
     }
 
-    private static String mapEntryNameToLabel(String entry) {
-        if (entry == null || entry.isEmpty()) return null;
-        String s = entry.toLowerCase(Locale.ROOT);
-        if (!s.contains("mobiledata")) return null;
-        if (s.startsWith("vivo_")) s = s.substring(5);
-        if (s.startsWith("ic_")) s = s.substring(3);
+    enum NetworkType {
+        NATIVE, HIDE, CUSTOM;
 
-        if (s.startsWith("5g_a_") || s.startsWith("5ga_")) return "5GA";
-        if (s.startsWith("5g_plus_")) return "5G+";
-        if (s.startsWith("5g_e_")) return "5GE";
-        if (s.startsWith("5g_mobiledata")) return "5G";
-        if (s.startsWith("4_5g_plus_")) return "4.5G+";
-        if (s.startsWith("4_5g_")) return "4.5G";
-        if (s.startsWith("4g_plus_") || s.startsWith("4g_lte_plus_")) return "4G+";
-        if (s.startsWith("4g_mobiledata") || s.startsWith("4g_lte_mobiledata")) return "4G";
-        if (s.startsWith("lte_plus_")) return "LTE+";
-        if (s.startsWith("lte_mobiledata")) return "LTE";
-        if (s.startsWith("3g_mobiledata")) return "3G";
-        if (s.startsWith("2g_mobiledata")) return "2G";
-        if (s.startsWith("h_plus_")) return "H+";
-        if (s.startsWith("h_mobiledata")) return "H";
-        if (s.startsWith("e_mobiledata")) return "E";
-        if (s.startsWith("g_mobiledata")) return "G";
-        if (s.startsWith("1x_mobiledata")) return "1X";
-        return null;
+        static NetworkType forSimple(boolean dualRows, boolean hide, int scale, String font) {
+            if (!dualRows) return NATIVE;
+            if (hide) return HIDE;
+            return scale == TYPE_SCALE_DEFAULT && FONT_SYS.equals(font) ? NATIVE : CUSTOM;
+        }
+
+        static String label(String entry) {
+            if (entry == null || entry.isEmpty()) return null;
+            String s = entry.toLowerCase(Locale.ROOT);
+            if (!s.contains("mobiledata")) return null;
+            if (s.startsWith("vivo_")) s = s.substring(5);
+            if (s.startsWith("ic_")) s = s.substring(3);
+
+            if (s.startsWith("5g_a_") || s.startsWith("5ga_")) return "5GA";
+            if (s.startsWith("5g_plus_")) return "5G+";
+            if (s.startsWith("5g_e_")) return "5GE";
+            if (s.startsWith("5g_mobiledata")) return "5G";
+            if (s.startsWith("4_5g_plus_")) return "4.5G+";
+            if (s.startsWith("4_5g_")) return "4.5G";
+            if (s.startsWith("4g_plus_") || s.startsWith("4g_lte_plus_")) return "4G+";
+            if (s.startsWith("4g_mobiledata") || s.startsWith("4g_lte_mobiledata")) return "4G";
+            if (s.startsWith("lte_plus_")) return "LTE+";
+            if (s.startsWith("lte_mobiledata")) return "LTE";
+            if (s.startsWith("3g_mobiledata")) return "3G";
+            if (s.startsWith("2g_mobiledata")) return "2G";
+            if (s.startsWith("h_plus_")) return "H+";
+            if (s.startsWith("h_mobiledata")) return "H";
+            if (s.startsWith("e_mobiledata")) return "E";
+            if (s.startsWith("g_mobiledata")) return "G";
+            if (s.startsWith("1x_mobiledata")) return "1X";
+            return null;
+        }
     }
 
     private static ImageView findImageView(View root, int id) {
@@ -2238,6 +2304,10 @@ final class SbSignalStack {
     }
 
     private static final class ContainerState {
+        View simpleSlot;
+        ImageView simpleImage;
+        Drawable simpleOriginal;
+        int simpleOriginalResId;
         boolean active;
         boolean syncPending;
         boolean relayoutPending;
@@ -2360,18 +2430,13 @@ final class SbSignalStack {
         }
 
         boolean setLevels(int sim1Level, int sim2Level) {
-            int l1 = clampLevel(sim1Level);
-            int l2 = clampLevel(sim2Level);
+            int l1 = SbDataSim.level(sim1Level);
+            int l2 = SbDataSim.level(sim2Level);
             if (l1 == level1 && l2 == level2) return false;
             level1 = l1;
             level2 = l2;
             invalidateSelf();
             return true;
-        }
-
-        private static int clampLevel(int lv) {
-            if (lv <= 0) return 0;
-            return Math.min(lv, 4);
         }
 
         @Override

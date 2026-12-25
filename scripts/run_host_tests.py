@@ -56,11 +56,15 @@ def run_tests(project, module_classes, android_jar, java, javac):
     integration_cp = os.pathsep.join(map(str, (integration_classes, pure_classes, module_classes, android_jar, *libraries)))
     host_stubs = sorted((project / "tests/host-stubs").rglob("*.java"))
     run([*compiler, "-cp", integration_cp, "-d", integration_classes, *host_stubs,
-         tests / "MemoryPreferences.java", tests / "PreferencesIntegrationTest.java"], project, env)
+         tests / "MemoryPreferences.java", tests / "PreferencesIntegrationTest.java",
+         project / "tests/IosCheck.java"], project, env)
+    status_bar = run([java, *vm, "-cp", integration_cp,
+                      "io.github.luze0y.fucsuperx.IosCheck"], project, env)
     preferences = run([java, *vm, "-cp", integration_cp,
                        "io.github.luze0y.fucsuperx.PreferencesIntegrationTest"], project, env)
     report = {
         "status": "PASS", "host_regression_tests": regression, "pack_sharing_tests": sharing,
+        "status_bar_tests": status_bar,
         "preference_integration_tests": preferences, "wifi_geometry_tests": geometry,
         "configuration_keys": coverage["source_configuration_keys"], "shared_parameters": coverage["shared_parameters"],
         "local_parameters": len(coverage["local_settings"]), "unaccounted_for_keys": coverage["unaccounted_for_keys"],

@@ -49,7 +49,7 @@ final class NcHeader {
     private static final String HEADER = "com.vivo.systemuiplugin.systemui.statusbar.header.VivoQSHeader";
     private static final String CONTAINER = "com.vivo.systemuiplugin.systemui.VivoSimpleHeaderContainer";
     private static final String PKG = "com.vivo.systemuiplugin";
-    private static final int ID_DATE = 0x770b06b5, ID_ICONS = 0x770b0331; // right_date / icon_container 兜底
+    private static final String DATE_VIEW = "com.vivo.systemuiplugin.systemui.statusbar.header.VivoDateView";
 
     private final XposedModule module;
     private final ClassLoader systemUiLoader;
@@ -65,7 +65,17 @@ final class NcHeader {
     private volatile boolean lunarDate;
     private final NcTextGlass textGlass;
     private final Map<View, Integer> availW = new WeakHashMap<>();        // header -> 时间可用宽度
-    private record DateText(CharSequence original, String rendered) {}
+    record DateText(CharSequence original, String rendered) {
+        static DateText render(DateText previous, CharSequence current, boolean single, String lunar) {
+            CharSequence original = previous != null && previous.rendered.contentEquals(current)
+                    ? previous.original : current;
+            String text = original.toString();
+            if (single) text = text.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ')
+                    .replace('\u0085', ' ').replace('\u2028', ' ').replace('\u2029', ' ');
+            if (!lunar.isEmpty()) text += " · " + lunar;
+            return new DateText(original, text);
+        }
+    }
     private final Map<TextView, DateText> dates = new WeakHashMap<>();
     private record DateBounds(int lines, int pixels, TextUtils.TruncateAt ellipsis) {}
     private final Map<TextView, DateBounds> dateBounds = new WeakHashMap<>();
@@ -79,7 +89,7 @@ final class NcHeader {
     /** 紧凑模式下时间数字的可见下沿（相对时间控件顶部），供横屏清除按钮定位。 */
     static final Map<View, Integer> VISUAL_BOTTOM = new WeakHashMap<>();
     private Class<?> headerClass;
-    private Field fClock;
+    private Field fClock, fDate, fIcons;
     private Method mSetMeasured;
     private int idDate, idIcons;
     private final Map<View, Boolean> headers = new WeakHashMap<>();      // header -> 是否通知中心（null = 未判定）
@@ -108,6 +118,9 @@ final class NcHeader {
             }
         });
         headerClass = cl.loadClass(HEADER);
+        fDate = optionalHeaderField("mRightDateView");
+        fIcons = optionalHeaderField("mIconContainer");
+        installDateHook(cl);
         fClock = headerClass.getDeclaredField("mHeaderClock");
         fClock.setAccessible(true);
         mSetMeasured = View.class.getDeclaredMethod("setMeasuredDimension", int.class, int.class);
@@ -156,9 +169,14 @@ final class NcHeader {
         // VivoQSHeader 没有覆写 onMeasure，挂在父类 ConstraintLayout 上并按实例过滤
         Method om = headerClass.getSuperclass().getDeclaredMethod("onMeasure", int.class, int.class);
         module.hook(om).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
-            Object r = chain.proceed();
             Object self = chain.getThisObject();
-            if (headerClass.isInstance(self) && active((View) self)) remeasure((View) self, (Integer) chain.getArg(0));
+            if (!headerClass.isInstance(self)) return chain.proceed();
+            View h = (View) self;
+            // 在 ConstraintLayout 计算 wrap_content 前合并，原生小号时钟也走同一日期逻辑。
+            TextView date = dateView(h);
+            if (date != null) checkDateBeforeMeasure(h, date);
+            Object r = chain.proceed();
+            if (active(h)) remeasure(h, (Integer) chain.getArg(0));
             return r;
         });
         Method ol = headerClass.getDeclaredMethod("onLayout", boolean.class, int.class, int.class, int.class, int.class);
@@ -206,17 +224,20 @@ final class NcHeader {
             if (more != null) for (View b : more) stretch(b);
             return r;
         });
-        // 日期文本由 VivoDateView.updateDate 按「M月d日\nEEEE」生成（日期变化、语言、时区等都会重设），每次生成后合并成一行
+        Log.i(TAG, "nc header hooks installed, on=" + on + " scale=" + scale);
+    }
+
+    // 日期变化、语言、时区和分屏配置都会触发系统重写原文。此钩子独立于大号时钟的安装。
+    private void installDateHook(ClassLoader cl) {
         try {
-            Class<?> dv = cl.loadClass("com.vivo.systemuiplugin.systemui.statusbar.header.VivoDateView");
+            Class<?> dv = cl.loadClass(DATE_VIEW);
             Method updateDate = dv.getDeclaredMethod("updateDate");
             module.hook(updateDate).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(chain -> {
                 TextView t = (TextView) chain.getThisObject();
-                CharSequence before = t.getText();
                 Object r = chain.proceed();
                 ViewParent p = t.getParent();
+                while (p != null && !headerClass.isInstance(p)) p = p.getParent();
                 if (p instanceof View && headerClass.isInstance(p)) {
-                    if (!TextUtils.equals(before, t.getText())) dates.remove(t); // VivoDateView 这次确实写入了新原文
                     updateDateText((View) p, t);
                 }
                 return r;
@@ -224,7 +245,6 @@ final class NcHeader {
         } catch (Throwable t) {
             Log.w(TAG, "nc header: date view hook failed: " + t);
         }
-        Log.i(TAG, "nc header hooks installed, on=" + on + " scale=" + scale);
     }
 
     private boolean useShortTransition(View header) {
@@ -347,15 +367,42 @@ final class NcHeader {
         }
     }
 
-    private View child(View h, String name, int fallback, boolean date) {
+    private Field optionalHeaderField(String name) {
+        try {
+            Field field = headerClass.getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        } catch (ReflectiveOperationException | SecurityException ignored) {
+            return null;
+        }
+    }
+
+    // 插件重新打包后资源号会变化。优先用系统自己绑定的视图，字段尚未初始化时按资源名查找。
+    private View headerChild(View h, Field field, String name, boolean date) {
+        if (field != null) {
+            try {
+                if (field.get(h) instanceof View child) return child;
+            } catch (IllegalAccessException ignored) {}
+        }
         int id = date ? idDate : idIcons;
         if (id == 0) {
             id = h.getResources().getIdentifier(name, "id", PKG);
-            if (id == 0) id = fallback;
             if (date) idDate = id;
             else idIcons = id;
         }
-        return h.findViewById(id);
+        return id == 0 ? null : h.findViewById(id);
+    }
+
+    private TextView dateView(View h) {
+        View date = headerChild(h, fDate, "right_date", true);
+        if (date instanceof TextView t) return t;
+        if (h instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child instanceof TextView t && DATE_VIEW.equals(t.getClass().getName())) return t;
+            }
+        }
+        return null;
     }
 
     /** 时间字号 = 系统字号 × 倍数；日期文字居中。关闭或不适用时恢复系统值。 */
@@ -373,31 +420,26 @@ final class NcHeader {
             compact(c, act && !"sys".equals(f));
             syncBar(h, c, act && !textGlass.enabled() && !"sys".equals(f) && metrics.containsKey(c));
         }
-        View d = child(h, "right_date", ID_DATE, true);
-        if (d instanceof TextView) {
-            TextView dt = (TextView) d;
+        TextView d = dateView(h);
+        if (d != null) {
             if (act && "lock".equals(f)) {
                 TextView ld = lockView(h, "date", false);
-                if (ld != null) applyFont(dt, ld.getTypeface(), ld.getFontVariationSettings());
-            } else applyFont(dt, null, null);
-        }
-        if (d instanceof TextView) {
-            TextView t = (TextView) d;
-            updateDateText(h, t);
-            if (!gravity.containsKey(t)) gravity.put(t, t.getGravity());
-            int g = act ? Gravity.CENTER_HORIZONTAL : gravity.get(t);
-            if (t.getGravity() != g) t.setGravity(g);
+                if (ld != null) applyFont(d, ld.getTypeface(), ld.getFontVariationSettings());
+            } else applyFont(d, null, null);
+            updateDateText(h, d);
+            if (!gravity.containsKey(d)) gravity.put(d, d.getGravity());
+            int g = act ? Gravity.CENTER_HORIZONTAL : gravity.get(d);
+            if (d.getGravity() != g) d.setGravity(g);
         }
         if (isNc(h)) {
-            textGlass.apply(c, d instanceof TextView date ? date : null);
+            textGlass.apply(c, d);
             syncVirtualHeaderAlpha(h);
         }
     }
 
     private void applyTextGlass(View h) {
         if (!isNc(h)) return;
-        View d = child(h, "right_date", ID_DATE, true);
-        textGlass.apply(clock(h), d instanceof TextView date ? date : null);
+        textGlass.apply(clock(h), dateView(h));
         syncVirtualHeaderAlpha(h);
     }
 
@@ -519,34 +561,36 @@ final class NcHeader {
     }
 
     private void checkDateBeforeMeasure(View h, TextView t) {
-        if (!dateOneLine || !portrait(h)) {
-            if (dateBounds.containsKey(t)) updateDateText(h, t);
-            return;
-        }
+        boolean nc = isNc(h);
+        boolean single = nc && dateOneLine && portrait(h);
         DateText saved = dates.get(t);
-        if (saved == null || !TextUtils.equals(t.getText(), saved.rendered())) updateDateText(h, t);
-        else constrainDate(t, true);
+        if (!single && !(nc && lunarDate) && saved == null && !dateBounds.containsKey(t)) return;
+        if (single != dateBounds.containsKey(t) || saved == null
+                || !TextUtils.equals(t.getText(), saved.rendered()) || !nc) {
+            updateDateText(h, t);
+        } else if (single) {
+            constrainDate(t, true);
+        }
     }
 
     private void updateDateText(View h, TextView t) {
-        if (!isNc(h) && !dateBounds.containsKey(t)) return;
-        boolean single = active(h) && dateOneLine && portrait(h);
+        boolean nc = isNc(h);
+        if (!nc && !dateBounds.containsKey(t) && !dates.containsKey(t)) return;
+        boolean single = nc && dateOneLine && portrait(h);
         constrainDate(t, single);
         CharSequence current = t.getText();
-        DateText previous = dates.get(t);
-        CharSequence original = previous != null && TextUtils.equals(current, previous.rendered())
-                ? previous.original() : current;
-        if (TextUtils.isEmpty(original)) return;
-        String rendered = original.toString();
-        if (single) rendered = rendered.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ')
-                .replace('\u2028', ' ').replace('\u2029', ' ');
-        if (lunarDate) rendered += " · " + lunarToday();
-        if (!single && TextUtils.equals(original, rendered)) {
+        if (TextUtils.isEmpty(current)) {
             dates.remove(t);
-            if (!TextUtils.equals(current, original)) t.setText(original);
+            return;
+        }
+        boolean lunar = nc && lunarDate;
+        DateText next = DateText.render(dates.get(t), current, single, lunar ? lunarToday() : "");
+        if (!single && !lunar) {
+            dates.remove(t);
+            if (!TextUtils.equals(current, next.original())) t.setText(next.original());
         } else {
-            dates.put(t, new DateText(original, rendered));
-            if (!TextUtils.equals(current, rendered)) t.setText(rendered);
+            dates.put(t, next);
+            if (!TextUtils.equals(current, next.rendered())) t.setText(next.rendered());
         }
     }
 
@@ -775,7 +819,7 @@ final class NcHeader {
 
     /** 高度改为「日期一行 + 大号时间」。 */
     private void remeasure(View h, int wSpec) {
-        View c = clock(h), d = child(h, "right_date", ID_DATE, true);
+        View c = clock(h), d = dateView(h);
         if (c == null || d == null) return;
         int w = View.MeasureSpec.getSize(wSpec);
         if (w <= 0) w = h.getMeasuredWidth();
@@ -788,7 +832,6 @@ final class NcHeader {
         sizeClock(h, (TextView) c, true); // 文字（如显秒）或宽度变了时重新适配，未变时不做任何事
         compact((TextView) c, metrics.containsKey(c)); // 字号变了行高跟着变
         c.measure(at, un);
-        if (d instanceof TextView date) checkDateBeforeMeasure(h, date);
         d.measure(at, un);
         int[] g = glyphs((TextView) c);
         int content = d.getMeasuredHeight() + (g == null ? c.getMeasuredHeight() : gap(h) + g[1] - g[0] + gap(h));
@@ -803,7 +846,7 @@ final class NcHeader {
 
     /** 日期居中在上，时间居中在下，右侧按钮与日期同一行。 */
     private void relayout(View h) {
-        View c = clock(h), d = child(h, "right_date", ID_DATE, true), ic = child(h, "icon_container", ID_ICONS, false);
+        View c = clock(h), d = dateView(h), ic = headerChild(h, fIcons, "icon_container", false);
         if (c == null || d == null) return;
         int dw = d.getMeasuredWidth(), dh = d.getMeasuredHeight();
         int cw = c.getMeasuredWidth(), ch = c.getMeasuredHeight();

@@ -14,12 +14,30 @@ public final class HostRegressionTest {
     public static void main(String[] args) {
         radiusSettings();
         alignment();
+        notificationDate();
         wifiStyles();
         restartResults();
         sharePack();
         targetRules();
         versioning();
         System.out.println("PASS: " + checks + " host regression assertions");
+    }
+
+    private static void notificationDate() {
+        for (String br : new String[]{"\n", "\r", "\r\n", "\u0085", "\u2028", "\u2029"}) {
+            String source = "12月25日" + br + "星期五";
+            NcHeader.DateText date = NcHeader.DateText.render(null, source, true, "");
+            check(date.rendered().equals("12月25日 星期五"), "join date and weekday");
+            date = NcHeader.DateText.render(date, date.rendered(), true, "农历十一月十七");
+            date = NcHeader.DateText.render(date, date.rendered(), true, "农历十一月十七");
+            check(date.rendered().equals("12月25日 星期五 · 农历十一月十七"), "one lunar suffix");
+            check(NcHeader.DateText.render(date, date.rendered(), false, "").rendered().equals(source),
+                    "exact original on disable");
+            date = NcHeader.DateText.render(date, "Sat\n26 Dec", true, "");
+            check(date.rendered().equals("Sat 26 Dec"), "new date and locale");
+            check(NcHeader.DateText.render(date, date.rendered(), false, "").rendered().equals("Sat\n26 Dec"),
+                    "restore latest SystemUI update");
+        }
     }
 
     private static void radiusSettings() {
