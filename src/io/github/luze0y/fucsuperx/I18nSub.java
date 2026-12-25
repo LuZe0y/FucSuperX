@@ -76,13 +76,6 @@ final class I18nSub {
         put(m, "时钟水平偏移", "Horizontal clock offset");
         put(m, "时钟垂直偏移", "Vertical clock offset");
         put(m, "0 跟随系统", "Set to 0 to use the system value");
-        put(m, "导入 iOS-Signal 预设", "Import iOS-Signal preset");
-        put(m, "粘贴 iOS-Signal 预设 JSON", "Paste an iOS-Signal JSON preset");
-        put(m, "预设无效、无兼容项或超过 16 KiB", "Invalid preset, no compatible fields, or larger than 16 KiB");
-        put(m, "写入 %d 项，跳过 %d 项。仅转换缩放、间距、时钟字号与字重、制式和闪电开关。应用前自动备份当前参数。",
-                "Apply %d fields and skip %d. Supported fields include scales, gaps, clock size and weight, network label and bolt toggles. Your current settings will be backed up first.");
-        put(m, "导入 iOS 预设前", "Before iOS import");
-        put(m, "已应用兼容参数", "Compatible settings applied");
         put(m, "显示", "Display");
         put(m, "大小", "Size");
         put(m, "间距", "Gaps");

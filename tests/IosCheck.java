@@ -2,22 +2,14 @@ package io.github.luze0y.fucsuperx;
 
 import java.util.HashMap;
 import java.util.Map;
-import org.json.JSONException;
 
-/** JVM tests. Use an Android-compatible org.json implementation ahead of android.jar. */
+/** JVM tests for iOS layout, SIM routing and share codes. */
 public final class IosCheck {
     private static void check(boolean ok, String what) {
         if (!ok) throw new AssertionError(what);
     }
 
-    private static void reject(String text) {
-        try {
-            IosPreset.parse(text);
-            throw new AssertionError("invalid preset accepted");
-        } catch (JSONException expected) {}
-    }
-
-    public static void main(String[] args) throws JSONException {
+    public static void main(String[] args) {
         check(SbGlyph.style("5") == IosLayout.STYLE && SbGlyph.style("6") == 1, "style");
         for (int i = 1; i <= 4; i++) check(SbGlyph.style("" + i) == i, "legacy style");
         IosLayout def = IosLayout.DEFAULT;
@@ -30,7 +22,9 @@ public final class IosCheck {
         check(!def.hasNetwork(SbGlyph.NET_CELL, false, ""), "unknown RAT");
         check(!def.hasNetwork(SbGlyph.NET_NONE, false, "5G"), "no route");
         IosLayout.Row standard = def.new Row(false, false, false, 56);
-        check(standard.width(true) == 72 && standard.width(false) == 49, "default geometry");
+        check(def.signal == .9f && def.wifi == .9f && def.rat == .9f && def.battery == .9f, "90% overall default");
+        check(Math.abs(standard.width(true) - 64.8f) < .001f
+                && Math.abs(standard.width(false) - 44.1f) < .001f, "default geometry");
         check(SbDataSim.choose(1, 2, 2) == 1, "actual route wins over stale defaults");
         check(SbDataSim.choose(2, 1, 1) == 2, "cellular to cellular");
         check(SbDataSim.choose(-1, 2, 1) == 2, "active data fallback");
@@ -48,6 +42,10 @@ public final class IosCheck {
 
         Map<String,String> fields = new HashMap<>();
         String p = IosLayout.PREFIX;
+        fields.put(p + "all", "100");
+        IosLayout full = new IosLayout(fields::getOrDefault);
+        check(full.new Row(false, false, false, 56).width(true) == 72, "explicit 100% preserved");
+        fields.clear();
         check(!def.outlineBattery, "keep classic on upgrade");
         fields.put(p + "battery_style", "ios26");
         IosLayout outline = new IosLayout(fields::getOrDefault);
@@ -80,8 +78,8 @@ public final class IosCheck {
                 IosLayout.Row tight = right.new Row(false, true, true, level);
                 int digits = Integer.toString(Math.max(0, Math.min(100, level))).length();
                 check(row.digitsWidth == digits * 8 && row.digitsWidth == tight.digitsWidth, "number of digits");
-                check(row.batteryWidth == 34 + 2 + row.digitsWidth, "bolt + right digits");
-                check(tight.batteryWidth == row.batteryWidth - 1, "tight gap");
+                check(row.batteryWidth == (34 + 2 + row.digitsWidth) * right.battery, "bolt + right digits");
+                check(Math.abs(tight.batteryWidth + right.battery - row.batteryWidth) < .001f, "tight gap");
             }
             String packKey = "sb_capsule_ios_" + key;
             check("right".equals(Pack.parse(Pack.encode(Map.of(packKey, "right"))).values.get(packKey)), "share " + style);
@@ -129,7 +127,12 @@ public final class IosCheck {
         check(Math.abs(scaled.wifi - 1.2) < .001 && Math.abs(scaled.battery - 1.56) < .001, "finite and bounded");
         Pack.Parsed old = Pack.parse("咕嘎 b18=4 b34=115");
         check(old.values.get("sb_capsule_style").equals("4") && old.values.get("sb_capsule_zone_upper_size").equals("115"), "old IDs");
-        check(old.values.get("sb_capsule_ios_all").equals("100"), "old defaults");
+        for (String size : sizes) {
+            check(old.values.get("sb_capsule_ios_" + size).equals(Integer.toString(IosLayout.defaultScale(size))),
+                    "pack and slider defaults match: " + size);
+        }
+        check(Pack.encode(Map.of("sb_capsule_ios_all", "90")).equals(Pack.MAGIC), "omit default size");
+        check(Pack.encode(Map.of("sb_capsule_ios_all", "100")).equals("咕嘎 b35=100"), "share explicit 100%");
         check("classic".equals(old.values.get("sb_capsule_ios_battery_style")), "old battery style");
         check(Pack.encode(Map.of("sb_capsule_ios_battery_style", "ios26", "sb_capsule_ios_outline_percent", "1"))
                 .equals("咕嘎 b58=ios26 b59=1"), "new battery IDs");
@@ -138,27 +141,13 @@ public final class IosCheck {
             String key = item.getKey();
             String value = Pack.allowsEmpty(key) ? "com.example.test"
                     : key.startsWith("widget_text_") ? "#123456"
-                    : item.getValue().equals("100") ? "110"
+                    : item.getValue().equals("100") || item.getValue().equals("90") ? "110"
                     : item.getValue().equals("1") ? "0" : "1";
             Pack.Parsed roundTrip = Pack.parse(Pack.encode(Map.of(key, value)));
             check(roundTrip.changed == 1 && value.equals(roundTrip.values.get(key)), key);
             count++;
         }
         check(Pack.encode(Map.of("sb_capsule_style","5")).equals("咕嘎 b18=5"), "style id");
-        IosPreset v1 = IosPreset.parse("""
-                {"schema":1,"values":{"ALL":110,"RAT":120,"SIGNAL_WIFI":-23,"SIZE":169,"LEFT":10}}
-                """);
-        check(v1.skipped == 1 && v1.changes.equals(Map.of(p+"all","110",p+"rat","120",p+"signal_wifi","-2.3",p+"clock_size","16.9")), "v1 conversion");
-        IosPreset v2 = IosPreset.parse("""
-                {"schema":2,"values":{"WEIGHT":700},"settings":{"inside":true,"large":false,"merge":true}}
-                """);
-        check(v2.skipped == 1 && v2.changes.equals(Map.of(p+"clock_weight","700",p+"bolt","1",p+"type","0")), "v2 conversion");
-        reject("{\"schema\":1,\"values\":{\"ALL\":131}}");
-        reject("{\"schema\":1,\"values\":{\"ALL\":\"100\"}}");
-        reject("{\"schema\":2,\"values\":{\"ALL\":100},\"settings\":{\"inside\":1}}");
-        reject("{\"schema\":1,\"values\":{\"unknown\":100}}");
-        reject("{\"schema\":3,\"values\":{\"ALL\":100}}");
-        reject("{\"schema\":1,\"values\":{\"ALL\":100}}" + " ".repeat(16384));
-        System.out.println(cases + " layouts x 8 states, " + count + " pack keys, SIM routing, network policy and preset imports passed");
+        System.out.println(cases + " layouts x 8 states, " + count + " pack keys, SIM routing and network policy passed");
     }
 }

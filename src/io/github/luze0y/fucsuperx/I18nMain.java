@@ -48,14 +48,14 @@ final class I18nMain {
         m.put("图标样式、读数与玻璃背景", "Icons, readouts & glass backdrop");
         m.put("多任务", "Recents");
         m.put("卡片圆角与清除栏", "Card corners & clear bar");
+        m.put("任务卡片", "Task Cards");
+        m.put("自定义圆角", "Custom Corners");
+        m.put("同时调整任务卡片和应用缩略图", "Applies to both task cards and app thumbnails");
+        m.put("圆角半径", "Corner Radius");
+        m.put("0–%d dp，点按数值恢复 %d dp", "0–%d dp. Tap the value to reset to %d dp.");
+        m.put("底部操作", "Bottom Actions");
         m.put("隐藏清除栏", "Hide Clear Bar");
-        m.put("隐藏多任务界面底部的清除栏", "Hide the clear bar at the bottom of Recents");
-        m.put("卡片大圆角", "Large Card Corners");
-        m.put("自定义多任务卡片与缩略图的圆角", "Customize Recents card and thumbnail corners");
-        m.put("卡片圆角方式", "Card Corner Mode");
-        m.put("自定义", "Custom");
-        m.put("卡片圆角大小", "Card Corner Radius");
-        m.put("范围 0–80dp，默认 34dp", "Range 0–80dp, default 34dp");
+        m.put("修改即时生效，仅保存在本机。", "Changes apply immediately and stay on this device.");
         m.put("抄作业", "Presets");
         m.put("分享码导入导出与本地备份", "Share codes & local backups");
 

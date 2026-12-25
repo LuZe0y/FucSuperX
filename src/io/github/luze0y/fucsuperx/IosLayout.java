@@ -103,8 +103,12 @@ final class IosLayout {
                 && showType && type != null && !type.isEmpty());
     }
 
+    static int defaultScale(String key) {
+        return "all".equals(key) ? 90 : 100;
+    }
+
     private static float scale(BiFunction<String, String, String> get, String key) {
-        return value(get, key, 100, 70, 130) / 100;
+        return value(get, key, defaultScale(key), 70, 130) / 100;
     }
 
     private static float gap(BiFunction<String, String, String> get, String key, float left, float right) {

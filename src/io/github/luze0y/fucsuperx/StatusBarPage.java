@@ -197,7 +197,6 @@ final class StatusBarPage extends LinearLayout {
         for (int i = 0; i < iosPanels.length; i++) iosPanels[i] = iosControls.group();
         selectIosPanel();
         Card display = iosPanels[0], sizesPanel = iosPanels[1], gapsPanel = iosPanels[2];
-        display.link(I18n.t("导入 iOS-Signal 预设"), I18n.t("粘贴 iOS-Signal 预设 JSON"), ui::importIosPreset);
         String prefix = IosLayout.PREFIX;
         display.subhead(I18n.t("信号与电池"));
         display.toggle(I18n.t("大号网络制式"), I18n.t("使用移动数据时显示，空间不足时自动收起"), prefix + "type", "1");
@@ -216,7 +215,8 @@ final class StatusBarPage extends LinearLayout {
         String[] sizes = {"all", "signal", "wifi", "rat", "battery"};
         String[] names = {"整体大小", "移动信号", "Wi-Fi", "4G / 5G", "横向电池"};
         for (int i = 0; i < sizes.length; i++)
-            sizesPanel.slider(I18n.t(names[i]), null, prefix + sizes[i], "100", 70, 130, 1, false, 0, "%");
+            sizesPanel.slider(I18n.t(names[i]), null, prefix + sizes[i],
+                    Integer.toString(IosLayout.defaultScale(sizes[i])), 70, 130, 1, false, 0, "%");
         sizesPanel.slider(I18n.t("制式字重"), null, prefix + "rat_weight", "650", 100, 900, 50, false, 0);
         sizesPanel.slider(I18n.t("电量字重"), null, prefix + "battery_weight", "700", 100, 900, 50, false, 0);
         gapsPanel.subhead(I18n.t("图标间距"));

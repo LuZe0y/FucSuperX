@@ -44,12 +44,11 @@ def run_tests(project, module_classes, android_jar, java, javac):
     compiler = [str(javac), *("-J" + value for value in vm), "-encoding", "UTF-8", "--release", "17"]
     tests = project / "tests" / PACKAGE
     pure_sources = [tests / (name + ".java") for name in (
-        "HostRegressionTest", "WifiGeometryRenderTest", "PackSharingTest", "SettingsStatusBarTest")]
+        "HostRegressionTest", "WifiGeometryRenderTest", "PackSharingTest")]
     run([*compiler, "-cp", module_classes, "-d", pure_classes, *pure_sources], project, env)
     pure_cp = os.pathsep.join(map(str, (pure_classes, module_classes)))
     regression = run([java, *vm, "-cp", pure_cp, "io.github.luze0y.fucsuperx.HostRegressionTest"], project, env)
     sharing = run([java, *vm, "-cp", pure_cp, "io.github.luze0y.fucsuperx.PackSharingTest"], project, env)
-    status_bar = run([java, *vm, "-cp", pure_cp, "io.github.luze0y.fucsuperx.SettingsStatusBarTest"], project, env)
     geometry = run([java, *vm, "-Djava.awt.headless=true", "-cp", pure_cp,
                     "io.github.luze0y.fucsuperx.WifiGeometryRenderTest", output / "wifi-styles.png"], project, env)
 
@@ -63,7 +62,6 @@ def run_tests(project, module_classes, android_jar, java, javac):
     report = {
         "status": "PASS", "host_regression_tests": regression, "pack_sharing_tests": sharing,
         "preference_integration_tests": preferences, "wifi_geometry_tests": geometry,
-        "settings_status_bar_tests": status_bar,
         "configuration_keys": coverage["source_configuration_keys"], "shared_parameters": coverage["shared_parameters"],
         "local_parameters": len(coverage["local_settings"]), "unaccounted_for_keys": coverage["unaccounted_for_keys"],
         "device_accessed": False,

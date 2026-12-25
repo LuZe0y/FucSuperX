@@ -78,7 +78,7 @@ public final class PackSharingTest {
                 else if (key.equals("nc_background_mode")) value = "wallpaper";
                 else if (key.equals("sysglass_panel_fps")) value = "display";
                 else if (key.equals("sb_capsule_ios_battery_style")) value = "ios26";
-                else if (key.startsWith("sb_capsule_ios_") && def.equals("100")) value = "110";
+                else if (key.startsWith("sb_capsule_ios_") && (def.equals("100") || def.equals("90"))) value = "110";
                 else value = switch (def) {
                     case "0" -> "1";
                     case "1" -> "0";

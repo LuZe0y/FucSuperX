@@ -97,7 +97,7 @@ final class Pack {
                     {"sb_capsule_zone_bot_size", "100"},
                     {"sb_capsule_corner_roundness", "60"},
                     {"sb_capsule_zone_upper", "NONE"}, {"sb_capsule_zone_upper_size", "100"},
-                    {"sb_capsule_ios_all", "100"}, {"sb_capsule_ios_signal", "100"},
+                    {"sb_capsule_ios_all", "90"}, {"sb_capsule_ios_signal", "100"},
                     {"sb_capsule_ios_wifi", "100"}, {"sb_capsule_ios_rat", "100"},
                     {"sb_capsule_ios_battery", "100"}, {"sb_capsule_ios_signal_wifi", "0"},
                     {"sb_capsule_ios_wifi_battery", "0"}, {"sb_capsule_ios_signal_rat", "0"},

@@ -62,9 +62,8 @@ public class SettingsActivity extends Activity {
     private FrameLayout frame;
     private LinearLayout root;
     private ScrollView scroll;
-    private SettingsStatusBarController.HeaderLayout bar;
+    private FrameLayout bar;
     private View backBtn;
-    private SettingsStatusBarController statusBarProtection;
     private StatusBarPage statusBarPage;
     private IslandPage islandPage;
     private IslandWhitelistPage islandWhitelistPage;
@@ -97,10 +96,9 @@ public class SettingsActivity extends Activity {
         w.getDecorView().setBackgroundColor(cBg);
         WindowInsetsController ic = w.getInsetsController();
         if (ic != null) {
-            int light = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            int light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             ic.setSystemBarsAppearance(dark ? 0 : light, light);
         }
-        if (statusBarProtection != null) statusBarProtection.setTheme(dark);
     }
 
     private boolean isMainPage() {
@@ -126,7 +124,6 @@ public class SettingsActivity extends Activity {
         w.setNavigationBarColor(Color.TRANSPARENT);
         w.setDecorFitsSystemWindows(false);
         w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        statusBarProtection = new SettingsStatusBarController(this, () -> !openDialogs.isEmpty());
         applyThemeChrome();
         syncLanguage();
         // 等 LSPosed 服务绑定后再构建（读到远程偏好里的值）；800ms 内未绑定则显示激活指引，绑定后自动重建
@@ -248,36 +245,6 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (statusBarProtection != null) statusBarProtection.setResumed(true);
-    }
-
-    @Override
-    protected void onPause() {
-        if (statusBarProtection != null) statusBarProtection.setResumed(false);
-        super.onPause();
-    }
-
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (statusBarProtection != null) statusBarProtection.setFocused(hasFocus);
-    }
-
-    @Override
-    public void onUserInteraction() {
-        super.onUserInteraction();
-        if (statusBarProtection != null) statusBarProtection.interact();
-    }
-
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent event) {
-        if (statusBarProtection != null) statusBarProtection.onTouch(event.getActionMasked());
-        return super.dispatchTouchEvent(event);
-    }
-
-    @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         applyThemeChrome();
@@ -306,7 +273,6 @@ public class SettingsActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (statusBarProtection != null) statusBarProtection.destroy();
         Prop.removeListener(prefsBoundCb);
         mainHandler.removeCallbacksAndMessages(null);
         if (islandWhitelistPage != null) {
@@ -352,25 +318,21 @@ public class SettingsActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        scroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> statusBarProtection.onScroll(y));
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(root);
         frame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
 
         buildBar();
-        statusBarProtection.attach(frame, bar);
         FrameLayout barRef = bar;
         LinearLayout rootRef = root;
         frame.setOnApplyWindowInsetsListener((v, in) -> {
             android.graphics.Insets s = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            int top = in.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout()).top;
-            statusBarProtection.onInsets(in, top);
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) barRef.getLayoutParams();
-            lp.height = top + dp(64);
+            lp.height = s.top + dp(64);
             barRef.setLayoutParams(lp);
-            barRef.setPadding(0, top, 0, 0);
-            rootRef.setPadding(0, top + dp(64) + dp(8), 0, s.bottom + dp(28));
+            barRef.setPadding(0, s.top, 0, 0);
+            rootRef.setPadding(0, s.top + dp(64) + dp(8), 0, s.bottom + dp(28));
             return WindowInsets.CONSUMED;
         });
         setContentView(frame);
@@ -419,28 +381,25 @@ public class SettingsActivity extends Activity {
         footer(I18n.t("参数修改即时生效，无需 root（重启系统界面除外）。"));
     }
 
-    /** 多任务二级页：沿用上一版配置键，保留用户已经保存的开关与圆角值。 */
     private void buildRecents() {
-        heading(I18n.t("多任务"), false);
-        Card c = card();
-        c.toggle(I18n.t("隐藏清除栏"), I18n.t("隐藏多任务界面底部的清除栏"), RecentsConfig.HIDE_CLEAR, "1");
+        heading(I18n.t("任务卡片"), false);
+        Card cards = card();
         final Card[] cornerRef = new Card[1];
-        c.toggle(I18n.t("卡片大圆角"), I18n.t("自定义多任务卡片与缩略图的圆角"), RecentsConfig.CORNER_ON, "1",
+        cards.toggle(I18n.t("自定义圆角"), I18n.t("同时调整任务卡片和应用缩略图"), RecentsConfig.CORNER_ON, "1",
                 enabled -> {
                     if (cornerRef[0] != null) cornerRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
                 });
-        Card corner = c.group();
+        Card corner = cards.group();
         cornerRef[0] = corner;
-        TextView cornerMode = valueText();
-        cornerMode.setText(I18n.t("自定义"));
-        corner.row(I18n.t("卡片圆角方式"), null, cornerMode, null);
-        Card customCorner = corner.group();
-        customCorner.setPadding(dp(14), 0, 0, 0);
-        customCorner.slider(I18n.t("卡片圆角大小"), I18n.t("范围 0–80dp，默认 34dp"),
+        corner.slider(I18n.t("圆角半径"),
+                I18n.f("0–%d dp，点按数值恢复 %d dp", RecentsConfig.MAX_RADIUS, RecentsConfig.DEFAULT_RADIUS),
                 RecentsConfig.CORNER_RADIUS, String.valueOf(RecentsConfig.DEFAULT_RADIUS),
                 0f, RecentsConfig.MAX_RADIUS, 1f, false, 0, "dp");
         corner.setVisibility(flag(RecentsConfig.CORNER_ON, "1") ? View.VISIBLE : View.GONE);
-        footer(I18n.t("点按滑块右侧数值可恢复默认，修改即时生效。"));
+
+        heading(I18n.t("底部操作"), true);
+        card().toggle(I18n.t("隐藏清除栏"), null, RecentsConfig.HIDE_CLEAR, "1");
+        footer(I18n.t("修改即时生效，仅保存在本机。"));
     }
 
     /** 重启系统界面前确认：状态栏、通知中心等会短暂消失。 */
@@ -1056,47 +1015,6 @@ public class SettingsActivity extends Activity {
         }
     }
 
-    void importIosPreset() {
-        android.widget.EditText input = new android.widget.EditText(this);
-        input.setHint(I18n.t("粘贴 iOS-Signal 预设 JSON"));
-        input.setTextSize(13);
-        input.setMinLines(3);
-        input.setMaxLines(6);
-        styleInput(input);
-        new DialogBuilder().setTitle(I18n.t("导入 iOS-Signal 预设"))
-                .setView(input)
-                .setNegativeButton(I18n.t("取消"), null)
-                .setPositiveButton(I18n.t("下一步"), (d, w) -> {
-                    IosPreset preset;
-                    try {
-                        preset = IosPreset.parse(input.getText().toString());
-                    } catch (org.json.JSONException invalid) {
-                        toast(I18n.t("预设无效、无兼容项或超过 16 KiB"));
-                        return;
-                    }
-                    new DialogBuilder().setTitle(I18n.t("导入 iOS-Signal 预设"))
-                            .setMessage(I18n.f("写入 %d 项，跳过 %d 项。仅转换缩放、间距、时钟字号与字重、制式和闪电开关。应用前自动备份当前参数。",
-                                    preset.changes.size(), preset.skipped))
-                            .setNegativeButton(I18n.t("取消"), null)
-                            .setPositiveButton(I18n.t("导入并使用"), (dialog, which) -> {
-                                if (!Prop.remote()) {
-                                    toast(I18n.t(WRITE_FAIL));
-                                    return;
-                                }
-                                if (!storeBackup(I18n.t("导入 iOS 预设前"), currentValues())) {
-                                    toast(I18n.t("备份失败"));
-                                    return;
-                                }
-                                if (!Prop.edit(e -> preset.changes.forEach((k, v) -> e.putString(Prop.target(k), v)))) {
-                                    toast(I18n.t(WRITE_FAIL));
-                                    return;
-                                }
-                                toast(I18n.t("已应用兼容参数"));
-                                rebuild();
-                            }).show();
-                }).show();
-    }
-
     private void importPack() {
         String clip = clipText();
         if (Pack.looksLike(clip)) {
@@ -1421,7 +1339,7 @@ public class SettingsActivity extends Activity {
     // ---------------- 顶栏 ----------------
 
     private void buildBar() {
-        bar = new SettingsStatusBarController.HeaderLayout(this);
+        bar = new FrameLayout(this);
         frame.addView(bar, new FrameLayout.LayoutParams(-1, dp(88), Gravity.TOP));
 
         // 返回键：38dp 圆形，左 20dp，垂直居中
@@ -2757,7 +2675,6 @@ public class SettingsActivity extends Activity {
             android.view.ViewGroup decor = (android.view.ViewGroup) getWindow().getDecorView();
             decor.addView(root, new FrameLayout.LayoutParams(-1, -1));
             openDialogs.add(this);
-            statusBarProtection.interact();
             root.requestApplyInsets();
             scrim.setAlpha(0f);
             scrim.animate().alpha(1f).setDuration(250).start();
@@ -2790,7 +2707,6 @@ public class SettingsActivity extends Activity {
             if (!shown || gone) return;
             gone = true;
             openDialogs.remove(this);
-            statusBarProtection.interact();
             if (edit != null) {
                 android.view.inputmethod.InputMethodManager imm =
                         getSystemService(android.view.inputmethod.InputMethodManager.class);

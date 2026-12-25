@@ -1,4 +1,4 @@
-# FucSuperX 架构说明（v4.3.2）
+# FucSuperX 架构说明（v4.4.0）
 
 包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（45 个 Java 文件）。
 
@@ -88,8 +88,7 @@ flowchart TB
   - 独立子页面与基类：
     - `IslandPage`：原子岛配置页，拆为四大平级卡片（液态玻璃材质、胶囊布局、普通通知上岛、实况通知白名单）及页底排障卡片；
     - `IslandAppPickerPage`：原子岛选应用子页公共基类，封装搜索栏、异步扫描、128 项图标缓存与生命周期管理；`IslandWhitelistPage`（实况通知白名单）与 `IslandNoticeAppsPage`（普通通知上岛应用）均继承自此类；
-    - `StatusBarPage` 提供状态栏样式、原生双卡堆叠和 iOS 预设导入，预览与 SystemUI 共用绘制代码。
-    - `SettingsStatusBarController` 仅管理设置页窗口。空闲 60 秒后隐藏状态栏，每 45 秒调整应用顶栏绘制偏移，交互或离开页面时恢复显示。
+    - `StatusBarPage` 提供状态栏样式和原生双卡堆叠设置，预览与 SystemUI 共用绘制代码。
   - `I18n` / `I18nMain` / `I18nSub` + `res/values(-en)/strings.xml`：简体中文 / English 运行时切换（`persist.land.ui_lang`），并同步更新设置首页入口摘要。
 
 ## 3. 原子岛子系统
