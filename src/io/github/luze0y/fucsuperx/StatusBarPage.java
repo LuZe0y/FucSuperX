@@ -4,6 +4,7 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -36,6 +37,13 @@ final class StatusBarPage extends LinearLayout {
     private final Card signalStackControls, signalTypeControls;
     private final LinearLayout controls;
     private Card customControls, signalControls, centerControls, speedStyleControls, readoutSize, glassControls;
+    private Card ringControls, drainControls, iosControls, dualWifiControls, extraReadouts, iosClockControls;
+    private IosLayout ios = IosLayout.DEFAULT;
+    private Card classicPercent, outlinePercent;
+    private final Card[] iosPanels = new Card[4];
+    private Options iosTabs;
+    private int iosTab;
+    private TextView iosClockHint;
     private Options drains;
     private Options styles, forms, scenes;
     private Preview preview;
@@ -89,6 +97,7 @@ final class StatusBarPage extends LinearLayout {
         controls.setOrientation(VERTICAL);
         addView(controls, new LayoutParams(-1, -2));
         buildIcons();
+        buildIos();
         buildAppearance();
         buildAlignment();
         buildReadouts();
@@ -98,8 +107,9 @@ final class StatusBarPage extends LinearLayout {
     }
 
     private void buildIcons() {
-        String[] sceneNames = {I18n.t("双 WLAN"), I18n.t("5G 快充"), I18n.t("飞行模式")};
-        String[] styleNames = {I18n.t("圆环"), I18n.t("三层环"), I18n.t("双侧点"), I18n.t("自定义")};
+        String[] sceneNames = {I18n.t("双 WLAN"), I18n.t("5G 快充"), I18n.t("飞行模式"),
+                I18n.t("单卡"), I18n.t("无服务"), I18n.t("漫游")};
+        String[] styleNames = {I18n.t("圆环"), I18n.t("三层环"), I18n.t("双侧点"), I18n.t("自定义"), "iOS"};
         String[] formNames = {I18n.t("圆环"), I18n.t("胶囊"), I18n.t("正方形"), I18n.t("环外信号")};
         String[] widgetNames = {I18n.t("留空"), I18n.t("电量数字"), I18n.t("电量与闪电"), I18n.t("自动网络"),
                 I18n.t("主 Wi-Fi"), I18n.t("副 Wi-Fi"), I18n.t("网络制式"), I18n.t("卡 1 信号"),
@@ -114,7 +124,7 @@ final class StatusBarPage extends LinearLayout {
         LayoutParams previewLp = new LayoutParams(-1, dp(74));
         previewLp.topMargin = dp(10);
         previewBox.addView(preview, previewLp);
-        scenes = new Options(sceneNames, sceneNames.length, false, i -> {
+        scenes = new Options(sceneNames, 3, false, i -> {
             if (scene == i) return;
             scene = i;
             refresh();
@@ -126,7 +136,7 @@ final class StatusBarPage extends LinearLayout {
         boolean compactLang = I18n.lang() == I18n.ZH;
         int columns = config.screenWidthDp >= (compactLang ? 346 : 360)
                 && config.fontScale < (compactLang ? 1.3f : 1.2f) ? 4 : 2;
-        styles = new Options(styleNames, columns, true, i -> {
+        styles = new Options(styleNames, columns == 4 && config.screenWidthDp >= 420 ? 5 : 3, true, i -> {
             if (i != styles.selected) save("_style", String.valueOf(i + 1));
         });
         styleBox.addView(styles, rowSpacing());
@@ -170,12 +180,72 @@ final class StatusBarPage extends LinearLayout {
         return group;
     }
 
+    private void buildIos() {
+        iosControls = ui.card(controls);
+        ((LayoutParams) iosControls.getLayoutParams()).topMargin = dp(12);
+        iosTabs = new Options(new String[]{I18n.t("显示"), I18n.t("大小"), I18n.t("间距"), I18n.t("时钟")},
+                4, false, i -> {
+                    iosTab = i;
+                    selectIosPanel();
+                });
+        iosTabs.setPadding(dp(12), dp(12), dp(12), dp(12));
+        iosControls.addView(iosTabs, new LayoutParams(-1, -2));
+        for (int i = 0; i < iosPanels.length; i++) iosPanels[i] = iosControls.group();
+        selectIosPanel();
+        Card display = iosPanels[0], sizesPanel = iosPanels[1], gapsPanel = iosPanels[2];
+        display.link(I18n.t("导入 iOS-Signal 预设"), I18n.t("粘贴 iOS-Signal 预设 JSON"), ui::importIosPreset);
+        String prefix = IosLayout.PREFIX;
+        display.subhead(I18n.t("信号与电池"));
+        display.toggle(I18n.t("大号网络制式"), I18n.t("使用移动数据时显示，空间不足时自动收起"), prefix + "type", "1");
+        display.toggle(I18n.t("漫游标记"), I18n.t("任一卡漫游时显示 R"), prefix + "roaming", "0");
+        display.segmented(I18n.t("电池样式"), null, prefix + "battery_style", "classic",
+                new String[]{"classic", "ios26"}, new String[]{I18n.t("经典"), "iOS 26"});
+        String[] positions = {"0", "1", "right"};
+        String[] positionLabels = {I18n.t("隐藏"), I18n.t("电池内"), I18n.t("电池右侧")};
+        classicPercent = display.group();
+        classicPercent.segmented(I18n.t("电量数字"), null, prefix + "percent", "1", positions, positionLabels);
+        outlinePercent = display.group();
+        outlinePercent.segmented(I18n.t("电量数字"), null, prefix + "outline_percent", "0", positions, positionLabels);
+        display.toggle(I18n.t("电池内显示闪电"), I18n.t("关闭后在电池左侧显示闪电"), prefix + "bolt", "1");
+        display.toggle(I18n.t("附加读数"), I18n.t("沿用下方的网速和电池温度设置"), prefix + "readouts", "0");
+        sizesPanel.subhead(I18n.t("图标大小"));
+        String[] sizes = {"all", "signal", "wifi", "rat", "battery"};
+        String[] names = {"整体大小", "移动信号", "Wi-Fi", "4G / 5G", "横向电池"};
+        for (int i = 0; i < sizes.length; i++)
+            sizesPanel.slider(I18n.t(names[i]), null, prefix + sizes[i], "100", 70, 130, 1, false, 0, "%");
+        sizesPanel.slider(I18n.t("制式字重"), null, prefix + "rat_weight", "650", 100, 900, 50, false, 0);
+        sizesPanel.slider(I18n.t("电量字重"), null, prefix + "battery_weight", "700", 100, 900, 50, false, 0);
+        gapsPanel.subhead(I18n.t("图标间距"));
+        String[] gaps = {"signal_wifi", "wifi_battery", "signal_rat", "rat_battery"};
+        String[] titles = {"信号与 Wi-Fi", "Wi-Fi 与电池", "信号与制式", "制式与电池"};
+        for (int i = 0; i < gaps.length; i++)
+            gapsPanel.slider(I18n.t(titles[i]), null, prefix + gaps[i], "0", -3, 10, .1f, false, 1, " dp");
+        gapsPanel.slider(I18n.t("右侧留白"), null, prefix + "inset", "0", 0, 20, .1f, false, 1, " dp");
+        gapsPanel.slider(I18n.t("图标垂直偏移"), null, prefix + "offset", "0", -8, 8, .1f, false, 1, " dp");
+        iosClockHint = ui.text(I18n.t("时间移至右侧时，请在下方调整读数大小"), 14, secondaryColor, false);
+        iosClockHint.setPadding(dp(14), dp(12), dp(14), dp(14));
+        iosPanels[3].addView(iosClockHint);
+        iosClockControls = iosPanels[3].group();
+        iosClockControls.subhead(I18n.t("左侧系统时钟"));
+        iosClockControls.toggle(I18n.t("时钟后状态图标"), I18n.t("依次优先显示勿扰、静音、振动或闹钟"), prefix + "clock_status", "0");
+        iosClockControls.slider(I18n.t("时钟大小"), I18n.t("0 跟随系统"), prefix + "clock_size", "0", 0, 30, .1f, false, 1, " dp");
+        iosClockControls.slider(I18n.t("时钟字重"), I18n.t("0 跟随系统"), prefix + "clock_weight", "0", 0, 900, 100, false, 0);
+        iosClockControls.slider(I18n.t("时钟水平偏移"), null, prefix + "clock_x", "0", -10, 10, .1f, false, 1, " dp");
+        iosClockControls.slider(I18n.t("时钟垂直偏移"), null, prefix + "clock_y", "0", -10, 10, .1f, false, 1, " dp");
+    }
+
+    private void selectIosPanel() {
+        iosTabs.select(iosTab);
+        for (int i = 0; i < iosPanels.length; i++) iosPanels[i].setVisibility(i == iosTab ? VISIBLE : GONE);
+    }
+
     private void buildAppearance() {
         ui.heading(controls, I18n.t("外观与大小"), true);
         Card sizing = ui.card(controls);
-        sizing.slider(I18n.t("图标大小"), "dp", key("_ring"), "32", 10f, 35f, 1f, false, 0);
-        sizing.slider(I18n.t("电量环粗细"), I18n.t("倍数"), key("_ring_w"), "1", 0.5f, 1.6f, 0.05f, false, 2);
-        signalControls = sizing.group();
+        ringControls = sizing.group();
+        ringControls.slider(I18n.t("图标大小"), "dp", key("_ring"), "32", 10f, 35f, 1f, false, 0);
+        ringControls.slider(I18n.t("电量环粗细"), I18n.t("倍数"), key("_ring_w"), "1", 0.5f, 1.6f, 0.05f, false, 2);
+        signalControls = ringControls.group();
         signalControls.slider(I18n.t("信号粗细"), I18n.t("倍数"), key("_dot_w"), "1", 0.5f, 1.6f, 0.05f, false, 2);
         sizing.toggle(I18n.t("按电量着色"), I18n.t("充电绿、省电黄、20% 以下红"), key("_color"), "0");
 
@@ -183,7 +253,8 @@ final class StatusBarPage extends LinearLayout {
         drains = new Options(drainLabels, 2, false, i -> {
             if (!DRAINS[i].equals(currentDrain())) save("_drain", DRAINS[i]);
         });
-        LinearLayout drainBox = sizing.block(I18n.t("电量衰减方向"),
+        drainControls = sizing.group();
+        LinearLayout drainBox = drainControls.block(I18n.t("电量衰减方向"),
                 I18n.t("圆环从顶部起算，顺时针向右、逆时针向左；胶囊与正方形按上、下起点"), null);
         drainBox.addView(drains, rowSpacing());
     }
@@ -191,7 +262,8 @@ final class StatusBarPage extends LinearLayout {
     private void buildAlignment() {
         ui.heading(controls, I18n.t("显示与对齐"), true);
         Card align = ui.card(controls);
-        align.toggle(I18n.t("双 Wi-Fi 图标"), I18n.t("双 WLAN 连接时显示副 Wi-Fi"), key("_dual_wifi"), "1");
+        dualWifiControls = align.group();
+        dualWifiControls.toggle(I18n.t("双 Wi-Fi 图标"), I18n.t("双 WLAN 连接时显示副 Wi-Fi"), key("_dual_wifi"), "1");
         align.toggle(I18n.t("合并 VPN 显示"), I18n.t("VPN 连接时将主 Wi-Fi 或移动数据图标标蓝；没有可着色图标时保留系统 VPN 图标"),
                 key("_merge_vpn"), "0");
         align.toggle(I18n.t("应用于锁屏状态栏"), I18n.t("同步当前图标样式到锁屏"), key("_keyguard"), "0");
@@ -204,8 +276,9 @@ final class StatusBarPage extends LinearLayout {
         ui.heading(controls, I18n.t("时间与读数"), true);
         Card card = ui.card(controls);
         card.toggle(I18n.t("时间移至右侧"), I18n.t("隐藏左侧时钟，显示在图标旁"), key("_clock_hide"), "0");
-        card.toggle(I18n.t("网速"), I18n.t("上下行合计"), key("_speed"), "1");
-        speedStyleControls = card.group();
+        extraReadouts = card.group();
+        extraReadouts.toggle(I18n.t("网速"), I18n.t("上下行合计"), key("_speed"), "1");
+        speedStyleControls = extraReadouts.group();
         speedStyleControls.choice(
                 I18n.t("网速样式"),
                 I18n.t("使用系统原生网速或自定义单行样式"),
@@ -213,7 +286,7 @@ final class StatusBarPage extends LinearLayout {
                 SbCapsule.SPEED_CUSTOM,
                 new String[]{SbCapsule.SPEED_CUSTOM, SbCapsule.SPEED_NATIVE},
                 new String[]{I18n.t("自定义"), I18n.t("系统原生")});
-        card.toggle(I18n.t("电池温度"), null, key("_temp"), "1");
+        extraReadouts.toggle(I18n.t("电池温度"), null, key("_temp"), "1");
         readoutSize = card.group();
         readoutSize.slider(I18n.t("文字大小"), I18n.t("倍数"), key("_text"), "1", 0.6f, 1.4f, 0.05f, false, 2);
     }
@@ -266,6 +339,18 @@ final class StatusBarPage extends LinearLayout {
         boolean custom = style == 4;
         showDualWifi = flag("_dual_wifi", true);
         boolean clock = flag("_clock_hide", false), speed = flag("_speed", true), temp = flag("_temp", true);
+        boolean horizontal = style == IosLayout.STYLE;
+        ios = new IosLayout(Prop::get);
+        classicPercent.setVisibility(ios.outlineBattery ? GONE : VISIBLE);
+        outlinePercent.setVisibility(ios.outlineBattery ? VISIBLE : GONE);
+        iosControls.setVisibility(horizontal ? VISIBLE : GONE);
+        iosClockControls.setVisibility(!clock ? VISIBLE : GONE);
+        iosClockHint.setVisibility(clock ? VISIBLE : GONE);
+        ringControls.setVisibility(horizontal ? GONE : VISIBLE);
+        dualWifiControls.setVisibility(horizontal ? GONE : VISIBLE);
+        drainControls.setVisibility(horizontal ? GONE : VISIBLE);
+        extraReadouts.setVisibility(!horizontal || ios.readouts ? VISIBLE : GONE);
+        if (horizontal && !ios.readouts) speed = temp = false;
         boolean customSpeed = speed && !SbCapsule.SPEED_NATIVE.equals(
                 Prop.get(SbCapsule.PROP_SPEED_STYLE, SbCapsule.SPEED_CUSTOM).trim());
         customControls.setVisibility(custom ? VISIBLE : GONE);
@@ -287,6 +372,7 @@ final class StatusBarPage extends LinearLayout {
         middleWidgetSize.setVisibility(layout.middle() == SbGlyph.Widget.NONE ? GONE : VISIBLE);
         bottomWidgetSize.setVisibility(layout.bottom() == SbGlyph.Widget.NONE ? GONE : VISIBLE);
         styleDescription.setText(switch (style) {
+            case IosLayout.STYLE -> I18n.t("圆角信号格、扇形 Wi-Fi 与横向电池。单卡一排，双卡上下排列。");
             case 2 -> I18n.t("两圈内环分别显示双卡信号");
             case 3 -> I18n.t("双卡信号分列圆环左右");
             case 4 -> capsule ? I18n.t("左右排布图标，上下边可独立放置图标或信号点") : I18n.t("选择外形并指定上、中、下槽位图标");
@@ -294,18 +380,18 @@ final class StatusBarPage extends LinearLayout {
         });
 
         boolean vpnPreview = flag("_merge_vpn", false);
-        samples[0].vpn = samples[1].vpn = vpnPreview;
+        for (SbGlyph.Data sample : samples) sample.vpn = vpnPreview;
         SbGlyph.Drain drain = SbGlyph.Drain.read(Prop.get(key("_drain"), "AUTO"));
         drains.select(indexOf(DRAINS, currentDrain()));
         preview.update(style, layout, samples[scene],
                 number("_ring", 32f, 10f, 35f), number("_ring_w", 1f, .5f, 1.6f),
                 number("_dot_w", 1f, .5f, 1.6f), flag("_color", false),
                 clock, customSpeed, temp, number("_text", 1f, .6f, 1.4f), drain);
-        int styleCount = styles.thumbnails.length;
-        for (int i = 0; i < styleCount - 1; i++) {
+        for (int i = 0; i < 3; i++) {
             styles.thumbnails[i].showGlyph(i + 1, null, samples[0], drain);
         }
-        styles.thumbnails[styleCount - 1].showGlyph(4, layout, samples[scene], drain);
+        styles.thumbnails[3].showGlyph(4, layout, samples[scene], drain);
+        styles.thumbnails[4].showGlyph(IosLayout.STYLE, null, samples[scene], drain);
         for (int i = 0; i < FORMS.length; i++) {
             forms.thumbnails[i].showGlyph(4, layout.withForm(FORMS[i]), samples[scene], drain);
         }
@@ -334,7 +420,23 @@ final class StatusBarPage extends LinearLayout {
         SbGlyph.Data flight = new SbGlyph.Data();
         flight.level = 18;
         flight.airplane = true;
-        return new SbGlyph.Data[]{wlan, mobile, flight};
+        SbGlyph.Data single = new SbGlyph.Data();
+        single.level = 100;
+        single.net = SbGlyph.NET_CELL;
+        single.cellType = "5GA";
+        single.simCount = 1;
+        single.signal[0] = 4;
+        SbGlyph.Data offline = new SbGlyph.Data();
+        offline.level = 9;
+        offline.simCount = 1;
+        SbGlyph.Data roaming = new SbGlyph.Data();
+        roaming.level = 42;
+        roaming.roaming = true;
+        roaming.net = SbGlyph.NET_CELL;
+        roaming.cellType = "4G";
+        roaming.simCount = 2;
+        roaming.signal[1] = 3;
+        return new SbGlyph.Data[]{wlan, mobile, flight, single, offline, roaming};
     }
 
     private static int fontIndex(String value) {
@@ -546,6 +648,8 @@ final class StatusBarPage extends LinearLayout {
     }
 
     private final class Preview extends View {
+        private final Paint clockPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float clockWidth;
         private final SbGlyph glyph = new SbGlyph();
         private final SbReadouts readouts;
         private final boolean full;
@@ -601,7 +705,20 @@ final class StatusBarPage extends LinearLayout {
         private void configure() {
             if (sample == null || (style == 4 && layout == null) || getWidth() <= 0 || getHeight() <= 0) return;
             float height = Math.min(getHeight(), dp(full ? 52 : 31));
-            glyph.configure(height, dp(ringDp * (full ? 1.3f : 1f)), ringScale, dotScale, style, layout, showDualWifi, drain);
+            clockWidth = 0;
+            if (style == IosLayout.STYLE) {
+                float density = getResources().getDisplayMetrics().density * (full ? 1.3f : 1f);
+                IosLayout.Row row = ios.new Row(sample.roaming, sample.charging, false, sample.level);
+                glyph.configureIos(ios, row, height, density, ios.hasNetwork(sample.net, sample.airplane, sample.cellType), Float.MAX_VALUE);
+                if (full && !clock) {
+                    clockPaint.setColor(color);
+                    clockPaint.setTextSize((ios.clockSize == 0 ? 15 : ios.clockSize) * density);
+                    clockPaint.setTypeface(Typeface.create(Typeface.DEFAULT, ios.clockWeight == 0 ? 600 : ios.clockWeight, false));
+                    clockWidth = clockPaint.measureText("09:41") + 26 * density;
+                }
+            } else {
+                glyph.configure(height, dp(ringDp * (full ? 1.3f : 1f)), ringScale, dotScale, style, layout, showDualWifi, drain);
+            }
             if (full) readouts.configure(height, textScale, clock, speed, temp);
             float textWidth = full ? readouts.width() : 0f;
             gap = textWidth > 0f ? height * .06f : 0f;
@@ -612,7 +729,7 @@ final class StatusBarPage extends LinearLayout {
         protected void onDraw(Canvas canvas) {
             if (sample == null || (style == 4 && layout == null) || getWidth() <= 0 || getHeight() <= 0) return;
             float textWidth = full ? readouts.width() : 0f;
-            float contentWidth = textWidth + gap + glyph.width();
+            float contentWidth = clockWidth + textWidth + gap + glyph.width();
             float room = getWidth() - dp(full ? 20 : 4);
             if (contentWidth <= 0f || room <= 0f) return;
             float fit = Math.min(1f, room / contentWidth);
@@ -620,6 +737,12 @@ final class StatusBarPage extends LinearLayout {
             int saved = canvas.save();
             canvas.scale(fit, fit, cx, cy);
             float left = cx - contentWidth / 2f;
+            if (clockWidth > 0) {
+                float density = getResources().getDisplayMetrics().density * 1.3f;
+                float baseline = cy - (clockPaint.ascent() + clockPaint.descent()) / 2;
+                canvas.drawText("09:41", left + (10 + ios.clockX) * density, baseline + ios.clockY * density, clockPaint);
+                left += clockWidth;
+            }
             if (textWidth > 0f) {
                 readouts.draw(canvas, left + textWidth, cy, "09:41", "128 KB/s", "31.2°C", color);
             }

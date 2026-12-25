@@ -15,9 +15,6 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
@@ -62,7 +59,7 @@ import io.github.libxposed.api.XposedModule;
  * - 卡 2 保持 attached（持续接收 MobileIconBinder 信号/制式/漫游更新），通过 Hook
  *   ModernStatusBarView.isIconVisible() 返回 false，由原生 StatusIconContainer 自动收紧宽度与驱动原子岛避让；
  * - Hook VivoMobileSignal.setLevel(int, boolean, boolean) 记录两张卡实时等级并刷新宿主 StackedSignalDrawable；
- * - 网络制式标（5G/5GA/4G 等，优先取默认数据卡）仅在当前实际使用移动数据网络（非 Wi-Fi 且移动数据开启）时显示：
+ * - 网络制式标（5G/5GA/4G 等）只读取实际数据卡，且仅在使用移动数据网络（非 Wi-Fi 且移动数据开启）时显示：
  *   置于堆叠信号格正右侧（顺序：[漫游R(如有)] [堆叠信号格] [约 2.0dp 间距 + 0.5dp 格右余白] [iOS 风格自绘 5G/4G]），
  *   由 NetworkTypeDrawable 以无衬线轻中等字重（520）+ Paint.getTextBounds 实测墨迹高度精确缩放到 11.0dp，
  *   并在 12.0dp 同高框内以 baselineY = 11.8dp - bounds.bottom 绘制，与信号第 4 格顶部（0.8dp）和卡 2 底部（11.8dp）双边齐平；
@@ -186,15 +183,9 @@ final class SbSignalStack {
     private volatile boolean hasTrackedTypeVis;
 
     // 默认网络监听（判断当前是否实际走移动数据网络）
-    private ConnectivityManager connMgr;
     private TelephonyManager baseTm;
     private TelephonyManager cachedSubTm;
     private int cachedSubTmId = Integer.MIN_VALUE;
-    private boolean netMonitorTried;
-    private boolean netMonitorRegistered;
-    private Network defaultNetwork;
-    private volatile boolean cellularDefaultNet;
-    private ConnectivityManager.NetworkCallback netCallback;
 
     // 重入守卫（主线程）
     private boolean bypassVisibleCheck;
@@ -541,6 +532,11 @@ final class SbSignalStack {
 
     private void load() {
         enabled = "1".equals(Conf.get(PROP_ON, "0").trim());
+        if (!enabled && dataSim != null) {
+            dataSim.detach(dataChanged);
+            dataSim = null;
+            cachedSubTm = null;
+        }
         hideType = "1".equals(Conf.get(PROP_HIDE_TYPE, "0").trim());
         typeScale = parseTypeScale(Conf.get(PROP_TYPE_SCALE, String.valueOf(TYPE_SCALE_DEFAULT)));
         String font = Conf.get(PROP_TYPE_FONT, FONT_SYS).trim();
@@ -694,95 +690,18 @@ final class SbSignalStack {
         return new File("/system/fonts/" + name);
     }
 
-    private void ensureNetMonitor(Context ctx) {
-        if (netMonitorTried || ctx == null) return;
-        netMonitorTried = true;
-        Context app = ctx.getApplicationContext();
-        if (app == null) app = ctx;
-        try {
-            baseTm = app.getSystemService(TelephonyManager.class);
-        } catch (Throwable ignored) {
-        }
-        try {
-            connMgr = app.getSystemService(ConnectivityManager.class);
-            if (connMgr == null) return;
-            Network active = connMgr.getActiveNetwork();
-            defaultNetwork = active;
-            cellularDefaultNet = isCellularOnlyCaps(active != null ? connMgr.getNetworkCapabilities(active) : null);
+    private final Runnable dataChanged = this::refreshAll;
+    private SbDataSim dataSim;
 
-            netCallback = new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    defaultNetwork = network;
-                    NetworkCapabilities nc = null;
-                    try {
-                        nc = connMgr != null ? connMgr.getNetworkCapabilities(network) : null;
-                    } catch (Throwable ignored) {
-                    }
-                    onNetCapsUpdated(nc);
-                }
-
-                @Override
-                public void onCapabilitiesChanged(Network network, NetworkCapabilities nc) {
-                    defaultNetwork = network;
-                    onNetCapsUpdated(nc);
-                }
-
-                @Override
-                public void onLost(Network network) {
-                    if (network == null || network.equals(defaultNetwork)) {
-                        defaultNetwork = null;
-                        onNetCapsUpdated(null);
-                    }
-                }
-
-                @Override
-                public void onUnavailable() {
-                    defaultNetwork = null;
-                    onNetCapsUpdated(null);
-                }
-            };
-            connMgr.registerDefaultNetworkCallback(netCallback, MAIN);
-            netMonitorRegistered = true;
-            Log.i(TAG, "sb signal stack: net monitor ready cellular=" + cellularDefaultNet);
-        } catch (Throwable t) {
-            Log.w(TAG, "sb signal stack: net monitor unavailable", t);
-        }
+    private void monitorData(Context context) {
+        if (dataSim != null) return;
+        baseTm = context.getSystemService(TelephonyManager.class);
+        dataSim = SbDataSim.attach(context, dataChanged);
     }
 
-    private void onNetCapsUpdated(NetworkCapabilities nc) {
-        boolean next = isCellularOnlyCaps(nc);
-        if (next == cellularDefaultNet) return;
-        cellularDefaultNet = next;
-        Log.i(TAG, "sb signal stack: net cellular=" + next);
-        if (enabled) {
-            refreshAll();
-        }
-    }
-
-    private static boolean isCellularOnlyCaps(NetworkCapabilities nc) {
-        return nc != null
-                && nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-                && !nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
-    }
-
-    private boolean isCellularDataActive(ViewGroup container, int dds) {
-        boolean netCell;
-        if (netMonitorRegistered) {
-            netCell = cellularDefaultNet;
-        } else {
-            netCell = false;
-            try {
-                if (connMgr != null) {
-                    Network active = connMgr.getActiveNetwork();
-                    netCell = isCellularOnlyCaps(active != null ? connMgr.getNetworkCapabilities(active) : null);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        if (!netCell) return false;
-        if (hasVisibleWifiSlot(container)) return false;
-        return isMobileDataSettingEnabled(container.getContext(), dds);
+    private boolean isCellularDataActive(ViewGroup container, int id) {
+        return dataSim != null && dataSim.cellular() && !hasVisibleWifiSlot(container)
+                && isMobileDataSettingEnabled(container.getContext(), id);
     }
 
     private boolean hasVisibleWifiSlot(ViewGroup container) {
@@ -916,7 +835,6 @@ final class SbSignalStack {
             containers.put(container, st);
         }
         resolveIdsIfNeeded(container);
-        ensureNetMonitor(container.getContext());
 
         if (!enabled) {
             return restoreContainer(container, st, "disabled");
@@ -924,6 +842,7 @@ final class SbSignalStack {
         if (isMobileIgnored(container)) {
             return restoreContainer(container, st, "ignored");
         }
+        monitorData(container.getContext());
 
         // 零分配扫描容器内所有原始可见的 ModernStatusBarMobileView(slot="mobile")
         View first = null;
@@ -1213,8 +1132,10 @@ final class SbSignalStack {
 
             int sub1 = getSubId(st.primaryView);
             int sub2 = getSubId(st.secondaryView);
-            int dds = safeDefaultDataSubId();
-            boolean userAllowType = !hideType && isCellularDataActive(container, dds);
+            int dds = dataSim == null ? -1 : dataSim.id();
+            int source = SbDataSim.matchingView(dds, sub1, sub2);
+            boolean userAllowType = !hideType && isCellularDataActive(container, dds)
+                    && (source >= 0 || !dataSim.label().isEmpty());
 
             if (!userAllowType) {
                 // 手动隐藏开关开启、连接 Wi-Fi 或关闭移动数据：一律隐藏 #mobile_type 并清零临时挤压态
@@ -1232,7 +1153,7 @@ final class SbSignalStack {
                     }
                 }
             } else {
-                // 仅移动数据活跃态：优先取默认数据卡的网络制式
+                // 只有明确属于当前数据卡的资源可作为回退。主视图可能还挂着上一次的镜像。
                 int pResId = st.origPrimaryTypeResId;
                 Drawable pOwnDrawable = st.origPrimaryTypeDrawable;
                 boolean primaryHasOwn = st.origPrimaryTypeVis == View.VISIBLE
@@ -1244,7 +1165,9 @@ final class SbSignalStack {
                         && sType.getVisibility() == View.VISIBLE
                         && (sResId != 0 || sDrawable != null);
 
-                if (!primaryHasOwn && !secondaryHasOwn) {
+                boolean useSecondary = source == 1;
+                boolean hasOwn = source == 0 ? primaryHasOwn : useSecondary && secondaryHasOwn;
+                if (!hasOwn && dataSim.label().isEmpty()) {
                     st.squeezeHideType = false;
                     st.squeezeFallbackMinAvailW = 0f;
                     st.lastAvailW = Float.NaN;
@@ -1259,14 +1182,9 @@ final class SbSignalStack {
                         }
                     }
                 } else {
-                    boolean preferSecondary = dds >= 0 && sub2 == dds && sub1 != dds;
-                    boolean useSecondary = preferSecondary
-                            ? secondaryHasOwn
-                            : (!primaryHasOwn && secondaryHasOwn);
-
-                    int activeResId = useSecondary ? sResId : pResId;
-                    String label = resolveNetworkLabel(res, activeResId);
-                    int typeMarginStart = signalRowW + Math.round(TYPE_GAP_DP * dp);
+                    int activeResId = !hasOwn ? 0 : useSecondary ? sResId : pResId;
+                    String label = SbDataSim.resolveLabel(dataSim.label(), resolveNetworkLabel(res, activeResId));
+                    int typeMarginStart = signalRowW + Math.round(TYPE_GAP_DP * dp * typeScale / 100f);
 
                     NetworkTypeDrawable ntd = null;
                     int typeTargetW;
@@ -1289,8 +1207,7 @@ final class SbSignalStack {
                         typeTargetH = stackedH;
                     } else {
                         Drawable refDrawable = useSecondary
-                                ? sDrawable
-                                : (pOwnDrawable != null ? pOwnDrawable : curPrimaryDrawable);
+                                ? sDrawable : pOwnDrawable;
                         typeTargetH = Math.max(1, Math.round(StackedSignalDrawable.INK_HEIGHT_DP * dp));
                         int iw = refDrawable != null ? refDrawable.getIntrinsicWidth() : 0;
                         int ih = refDrawable != null ? refDrawable.getIntrinsicHeight() : 0;
@@ -1322,7 +1239,7 @@ final class SbSignalStack {
                             }
                         }
                     } else if (label != null) {
-                        // 字体版 NetworkTypeDrawable：9.0dp 基准墨迹净高（80%~120% 居中平行于信号格中点 6.3dp）
+                        // 字体版随信号格居中，间距跟随制式缩放。
                         inInternalAuxUpdate = true;
                         try {
                             if (pType.getDrawable() != ntd) {
@@ -1359,14 +1276,22 @@ final class SbSignalStack {
                     } else {
                         // 无法识别的资源（如卫星图标等）安全回退原 Drawable
                         if (useSecondary) {
+                            if (sDrawable == null) {
+                                st.mirroredTypeSource = null;
+                                st.mirroredTypeClone = null;
+                            }
                             if (sDrawable != null && (st.mirroredTypeSource != sDrawable || st.mirroredTypeClone == null)) {
                                 st.mirroredTypeSource = sDrawable;
                                 st.mirroredTypeClone = cloneDrawable(sDrawable, res);
                             }
                             inInternalAuxUpdate = true;
                             try {
-                                if (st.mirroredTypeClone != null && pType.getDrawable() != st.mirroredTypeClone) {
+                                if (pType.getDrawable() != st.mirroredTypeClone) {
                                     pType.setImageDrawable(st.mirroredTypeClone);
+                                    changed = true;
+                                }
+                                if (st.mirroredTypeClone == null && pType.getVisibility() != View.GONE) {
+                                    pType.setVisibility(View.GONE);
                                     changed = true;
                                 }
                                 if (pType.getDrawable() != null && pType.getVisibility() != View.VISIBLE) {
@@ -1750,13 +1675,6 @@ final class SbSignalStack {
         }
     }
 
-    private static int safeDefaultDataSubId() {
-        try {
-            return SubscriptionManager.getDefaultDataSubscriptionId();
-        } catch (Throwable t) {
-            return -1;
-        }
-    }
 
     private int readSignalLevel(ImageView signalView) {
         if (signalView == null) return 0;

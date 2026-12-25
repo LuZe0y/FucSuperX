@@ -175,6 +175,7 @@ final class SbGlyph {
             case "2" -> 2;
             case "3" -> 3;
             case "4" -> 4;
+            case "5" -> IosLayout.STYLE;
             default -> 1;
         };
     }
@@ -192,7 +193,7 @@ final class SbGlyph {
     static final class Data {
         int level = -1;
         boolean charging, quick, powerSave, airplane;
-        boolean vpn;
+        boolean vpn, roaming;
         int net = NET_NONE, wifiArcs, wifi2 = -1;
         String cellType = "";
         int simCount;
@@ -217,6 +218,22 @@ final class SbGlyph {
     private CapsuleQuarter capsuleQuarter;
     private Drain drain = Drain.AUTO;
     private float r, sw, sd, capNum, width;
+    private IosIcons ios;
+    private float iosHeight, iosDensity;
+    private boolean iosNetwork;
+
+    private IosLayout.Row iosRow;
+
+    void configureIos(IosLayout options, IosLayout.Row row, float height, float density, boolean network, float limit) {
+        style = IosLayout.STYLE;
+        if (ios == null) ios = new IosIcons();
+        ios.configure(options);
+        iosHeight = height;
+        iosDensity = density;
+        iosNetwork = network;
+        iosRow = row;
+        width = Math.max(0, Math.min(limit, row.width(network) * row.pixelScale(network, density, height)));
+    }
 
     SbGlyph() {
         Typeface bold = Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), 700, false);
@@ -270,10 +287,13 @@ final class SbGlyph {
 
     boolean draw(Canvas c, float cx, float cy, Data data, int fg, boolean colorful) {
         vpnPainted = false;
-        if (r <= 0f) return false;
         this.data = data;
         this.fg = fg;
         this.colorful = colorful;
+        if (style == IosLayout.STYLE) {
+            return ios != null && ios.draw(c, cx, cy, width, iosHeight, iosDensity, iosNetwork, iosRow, data, fg, litColor());
+        }
+        if (r <= 0f) return false;
         int track = (Math.round(Color.alpha(fg) * 0.3f) << 24) | (fg & 0xFFFFFF);
         switch (style) {
             case 2 -> drawRing2(c, cx, cy, track);
@@ -804,15 +824,47 @@ final class SbGlyph {
         pStroke.setStrokeWidth(sw);
     }
 
+    /** Measure the ink at a large size so rounding at status-bar scale cannot shift the suffix. */
+    static boolean draw5GA(Canvas c, Paint paint, Rect box, float x, float y, float size, float maxW) {
+        paint.setTextSize(100f);
+        paint.getTextBounds("G", 0, 1, box);
+        float height = box.height();
+        float baseline = height / 2 - box.bottom;
+        float main = paint.measureText("5G");
+        paint.getTextBounds("A", 0, 1, box);
+        float ratio = (height * 2 / 3) / Math.max(1, box.height());
+        float suffix = paint.measureText("A") * ratio;
+        float suffixBaseline = height / 2 - box.bottom * ratio;
+        float total = main + suffix;
+        float scale = Math.min(size / 100f, maxW / Math.max(1f, total));
+        if (height <= 0 || scale <= 0) return false;
+        float halfW = total * scale / 2, halfH = height * scale / 2;
+        if (c.quickReject(x - halfW, y - halfH, x + halfW, y + halfH)) return false;
+        int saved = c.save();
+        c.translate(x, y);
+        c.scale(scale, scale);
+        c.drawText("5G", -suffix / 2, baseline, paint);
+        paint.setTextSize(100f * ratio);
+        c.drawText("A", main / 2, suffixBaseline, paint);
+        c.restoreToCount(saved);
+        return true;
+    }
+
     /** 网络制式文字，以 (x, y) 为中心；宽度超过 maxW 时缩小字号。 */
     private void typeAt(Canvas c, String t, float x, float y, float size, float scaleX, float maxW) {
-        pType.setTextSize(size);
         pType.setTextScaleX(scaleX);
+        int active = data.vpn && data.net == NET_CELL ? vpnTint(fg) : fg;
+        pType.setColor(active);
+        if ("5GA".equals(t)) {
+            if (draw5GA(c, pType, bounds, x, y, size, maxW) && active != fg && (active >>> 24) != 0)
+                vpnPainted = true;
+            pType.setTextScaleX(1f);
+            return;
+        }
+        pType.setTextSize(size);
         float w = pType.measureText(t);
         if (w > maxW && w > 0) pType.setTextSize(size * maxW / w);
         pType.getTextBounds(t, 0, t.length(), bounds);
-        int active = data.vpn && data.net == NET_CELL ? vpnTint(fg) : fg;
-        pType.setColor(active);
         c.drawText(t, x, y + bounds.height() / 2f, pType);
         float baseline = y + bounds.height() / 2f;
         float halfWidth = pType.measureText(t) / 2f;
@@ -991,16 +1043,6 @@ final class SbGlyph {
     }
 
     private void drawType(Canvas c, String t, float cx, float cy, float ri) {
-        pType.setTextSize(100f);
-        float w100 = pType.measureText(t);
-        pType.setTextSize(Math.min(ri * 0.95f, 100f * ri * 1.55f / Math.max(1f, w100)));
-        pType.getTextBounds(t, 0, t.length(), bounds);
-        int active = data.vpn && data.net == NET_CELL ? vpnTint(fg) : fg;
-        pType.setColor(active);
-        c.drawText(t, cx, cy + bounds.height() / 2f, pType);
-        float baseline = cy + bounds.height() / 2f;
-        float halfWidth = pType.measureText(t) / 2f;
-        if (active != fg && (active >>> 24) != 0 && !bounds.isEmpty() && !c.quickReject(
-                cx - halfWidth, baseline + bounds.top, cx + halfWidth, baseline + bounds.bottom)) vpnPainted = true;
+        typeAt(c, t, cx, cy, ri * .95f, 1f, ri * 1.55f);
     }
 }

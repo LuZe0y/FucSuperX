@@ -975,6 +975,47 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    void importIosPreset() {
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setHint(I18n.t("粘贴 iOS-Signal 预设 JSON"));
+        input.setTextSize(13);
+        input.setMinLines(3);
+        input.setMaxLines(6);
+        styleInput(input);
+        new DialogBuilder().setTitle(I18n.t("导入 iOS-Signal 预设"))
+                .setView(input)
+                .setNegativeButton(I18n.t("取消"), null)
+                .setPositiveButton(I18n.t("下一步"), (d, w) -> {
+                    IosPreset preset;
+                    try {
+                        preset = IosPreset.parse(input.getText().toString());
+                    } catch (org.json.JSONException invalid) {
+                        toast(I18n.t("预设无效、无兼容项或超过 16 KiB"));
+                        return;
+                    }
+                    new DialogBuilder().setTitle(I18n.t("导入 iOS-Signal 预设"))
+                            .setMessage(I18n.f("写入 %d 项，跳过 %d 项。仅转换缩放、间距、时钟字号与字重、制式和闪电开关。应用前自动备份当前参数。",
+                                    preset.changes.size(), preset.skipped))
+                            .setNegativeButton(I18n.t("取消"), null)
+                            .setPositiveButton(I18n.t("导入并使用"), (dialog, which) -> {
+                                if (!Prop.remote()) {
+                                    toast(I18n.t(WRITE_FAIL));
+                                    return;
+                                }
+                                if (!storeBackup(I18n.t("导入 iOS 预设前"), currentValues())) {
+                                    toast(I18n.t("备份失败"));
+                                    return;
+                                }
+                                if (!Prop.edit(e -> preset.changes.forEach((k, v) -> e.putString(Prop.target(k), v)))) {
+                                    toast(I18n.t(WRITE_FAIL));
+                                    return;
+                                }
+                                toast(I18n.t("已应用兼容参数"));
+                                rebuild();
+                            }).show();
+                }).show();
+    }
+
     private void importPack() {
         String clip = clipText();
         if (Pack.looksLike(clip)) {
@@ -1136,6 +1177,15 @@ public class SettingsActivity extends Activity {
     }
 
     private void saveBackup(String name, java.util.Map<String, String> values) {
+        if (!storeBackup(name, values)) {
+            toast(I18n.t("备份失败"));
+            return;
+        }
+        toast(I18n.f("已备份「%s」", name));
+        rebuild();
+    }
+
+    private boolean storeBackup(String name, java.util.Map<String, String> values) {
         java.util.List<Backup> list = backups();
         Backup b = new Backup();
         b.time = System.currentTimeMillis();
@@ -1144,12 +1194,7 @@ public class SettingsActivity extends Activity {
         b.name = name;
         b.code = Pack.encode(values);
         list.add(0, b);
-        if (!saveBackups(list)) {
-            toast(I18n.t("备份失败"));
-            return;
-        }
-        toast(I18n.f("已备份「%s」", name));
-        rebuild();
+        return saveBackups(list);
     }
 
     /** 输入名称；留空时用当前时间命名。 */

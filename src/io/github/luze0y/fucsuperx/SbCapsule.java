@@ -88,7 +88,7 @@ import static io.github.luze0y.fucsuperx.SbGlyph.NET_WIFI;
  *     sb_capsule_speed 显示网速   sb_capsule_temp 显示电池温度
  *   sb_capsule_color 电量着色（充电绿 / 省电黄 / 低电红）           sb_capsule_text 文字大小倍数
  *   sb_capsule_h 玻璃长胶囊大小（高度）dp，中心对齐原子岛（不影响内容）   sb_capsule_ring 圆环高度 dp（最大 35）
- *   sb_capsule_style 圆环样式：1 圆环（底部信号点）/ 2 三层环 / 3 双侧点 / 4 自定义
+ *   sb_capsule_style 图标样式：1 圆环（底部信号点）/ 2 三层环 / 3 双侧点 / 4 自定义 / 5 iOS
  *   sb_capsule_ring_w 电量环粗细倍数   sb_capsule_dot_w 信号点（三层环为信号环）粗细倍数（0.5~1.6）
  *   sb_capsule_tone auto / dark / light   sb_capsule_tint 底色浓度   sb_capsule_blur 模糊半径   sb_capsule_sat 饱和度
  *   sb_capsule_alpha 整体不透明度   sb_capsule_refr / _refr_r 折射强度 / 范围   sb_capsule_light / _light_w 边缘高光强度 / 宽度
@@ -125,6 +125,9 @@ final class SbCapsule {
     private volatile SbGlyph.Drain drain = SbGlyph.Drain.AUTO;
     private volatile String tone = "auto";
     private int style = 1;
+    private IosLayout ios = IosLayout.DEFAULT;
+    private final IosClock iosClock = new IosClock();
+    private boolean iosFailed;
     private SbGlyph.Layout layout;
     private boolean showOnKeyguard, showDualWifi;
     /** 锚定中轴：垂直中心取 system_icons 中心与原生电池中心的平均值。 */
@@ -142,9 +145,9 @@ final class SbCapsule {
     private int fg = Color.WHITE;
     private float dark;
 
-    /** 原子岛挤压档位索引：0 全显；其余按当前开关动态构建候选组合表，末档为仅保留固定大小电池圆环。 */
+    /** 原子岛挤压档位：0 全显；末档为圆环，或 iOS 样式的信号和电池。 */
     private static final int TIER_FULL = 0;
-    private static final int MAX_TIERS = 6;
+    private static final int MAX_TIERS = 9;
     /** 原子岛与右侧状态栏内容之间的最小安全间距（dp）。 */
     private static final float ISLAND_GAP_DP = 4f;
     /** 空间恢复时的宽度回滞（dp）与时间防抖（ms），避免原子岛动画回弹导致闪烁，同时确保窄胶囊回退可恢复网速+温度。 */
@@ -163,7 +166,8 @@ final class SbCapsule {
     private WeakReference<Cap> wCap = new WeakReference<>(null);
     private WeakReference<Bg> wBg = new WeakReference<>(null);
     private final Set<String> added = new HashSet<>(); // 本模块加进忽略槽位的
-    private boolean hidBattery, selfSet;
+    private boolean selfSet;
+    private int batteryVisibility = -1;
     private volatile int clockWant = View.VISIBLE; // 系统最近一次要求的时钟可见性
     private final int[] locA = new int[2], locB = new int[2];
 
@@ -203,8 +207,8 @@ final class SbCapsule {
                 });
             }
         });
-        mSetMaterial = View.class.getMethod("setMaterial", int.class, int.class);
-        mRegion = View.class.getMethod("setMaterialRegion", RectF.class, float.class);
+        mSetMaterial = optMethod("setMaterial", int.class, int.class);
+        mRegion = optMethod("setMaterialRegion", RectF.class, float.class);
         mClear = optMethod("clearMaterial");
         mAlpha = optMethod("setMaterialAlpha", float.class);
         mFps = optMethod("setMaterialFPS", int.class);
@@ -393,6 +397,13 @@ final class SbCapsule {
         String t = Conf.get("persist.land.sb_capsule_tone", "auto").trim();
         tone = "dark".equals(t) || "light".equals(t) ? t : "auto";
         style = SbGlyph.style(Conf.get("persist.land.sb_capsule_style", "1"));
+        if (!on || style != IosLayout.STYLE) iosFailed = false;
+        if (iosFailed) on = false;
+        if (style == IosLayout.STYLE) {
+            ios = new IosLayout(Conf::get);
+            showSpeed &= ios.readouts;
+            showTemp &= ios.readouts;
+        }
         layout = style == 4 ? SbGlyph.Layout.read(Conf::get) : null;
         showOnKeyguard = flag("sb_capsule_keyguard", false);
         showDualWifi = flag("sb_capsule_dual_wifi", true);
@@ -479,9 +490,7 @@ final class SbCapsule {
             return;
         }
         LinearLayout ll = (LinearLayout) sys;
-        ll.setClipChildren(false); // 胶囊可以比 system_icons 高
-        ll.setClipToPadding(false);
-        ((RelativeLayout) parent).setClipChildren(false);
+        iosClock.restore();
 
         Context ctx = psbv.getContext();
         Cap cap = new Cap(ctx, false);
@@ -494,7 +503,7 @@ final class SbCapsule {
         ((ViewGroup) psbv).addView(bg, 0, lp);
 
         added.clear();
-        hidBattery = false;
+        batteryVisibility = -1;
         cancelRecover();
         squeezeTier = TIER_FULL;
         nativeSpeedYielded = false;
@@ -529,6 +538,7 @@ final class SbCapsule {
         ViewGroup icons = wIcons.get();
         if (cap == null || bg == null || icons == null) return;
         cancelRecover();
+        cap.syncClipping(on);
         cap.setVisibility(on ? View.VISIBLE : View.GONE);
         bg.setVisibility(on ? View.VISIBLE : View.GONE);
         if (!on) {
@@ -554,6 +564,7 @@ final class SbCapsule {
         syncHeight();
         syncBattery();
         View clock = wClock.get();
+        updateIosClock(clock);
         if (clock != null) {
             selfSet = true;
             try {
@@ -567,6 +578,22 @@ final class SbCapsule {
         if (on) syncSqueeze(true);
         else icons.requestLayout();
         bg.applyMaterial(true);
+    }
+
+    private void disableIos(RuntimeException error) {
+        if (iosFailed) return;
+        iosFailed = true;
+        on = false;
+        Log.e(TAG, "iOS row disabled, restoring native status bar", error);
+        MAIN.post(this::refresh);
+    }
+
+    private void updateIosClock(View clock) {
+        try {
+            iosClock.apply(clock, on && style == IosLayout.STYLE && !hideClock ? ios : null);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Optional clock styling unavailable", error);
+        }
     }
 
     /** 玻璃长胶囊高度（px）：设定值，最多到状态栏高度减上下各 1dp。 */
@@ -661,7 +688,7 @@ final class SbCapsule {
      *   2. 电池温度（TIER_NO_TEMP）；
      *   3. 网速（TIER_NO_SPEED）；
      *   4. 右侧时间（TIER_RING_ONLY）；
-     *   5. 电池圆环永远保留且不缩放、不挤出右侧安全边界。
+     *   5. 圆环保持原大小。iOS 样式先收起网络槽，空间仍不足再等比缩放。
      * 空间收窄时立即降级，空间恢复时带 RECOVER_HYST_DP 空间回滞与 RECOVER_DELAY_MS 时间防抖。
      * 返回 true 表示档位变更并请求了 Cap 重新布局（本帧跳过绘制，避免重叠闪烁）。
      */
@@ -672,7 +699,7 @@ final class SbCapsule {
         ViewGroup icons = wIcons.get();
         View ps = wPsbv.get();
         if (cap == null || sys == null || icons == null || ps == null || !ps.isAttachedToWindow()) return false;
-        if (ps.getWidth() <= 0 || sys.getWidth() <= 0) return false;
+        if (ps.getWidth() <= 0 || (sys.getWidth() <= 0 && style != IosLayout.STYLE)) return false;
 
         View endRef = wEndSide.get();
         if (endRef == null || endRef.getWidth() <= 0) endRef = sys;
@@ -683,6 +710,12 @@ final class SbCapsule {
         float endRight0 = endLeft0 + endRef.getWidth();
         boolean rtl = sys.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
 
+        // A wrap-content row reflects our last tier, so it cannot serve as the recovery budget.
+        if (style == IosLayout.STYLE && endRef == sys) {
+            float center = locB[0] + ps.getWidth() / 2f;
+            if (rtl) endRight0 = center;
+            else endLeft0 = center;
+        }
         float safeLeft = Math.max(locB[0] + ps.getPaddingLeft(), endLeft0);
         float safeRight = Math.min(locB[0] + ps.getWidth() - ps.getPaddingRight(), endRight0);
 
@@ -714,6 +747,7 @@ final class SbCapsule {
         int h = cap.getHeight() > 0 ? cap.getHeight() : contentPx();
         if (h <= 0) return false;
         cap.ensureTierWidths(h);
+        boolean limitChanged = cap.limitIosWidth(active ? availW : Float.POSITIVE_INFINITY);
 
         boolean nativeMode = useNativeSpeed();
         View nativeSpeedView = nativeMode ? findNativeSpeedChild(icons) : null;
@@ -774,7 +808,7 @@ final class SbCapsule {
             Bg bg = wBg.get();
             if (bg != null) bg.invalidate();
         }
-        return (tierChanged && cap.isLayoutRequested()) || (nativeYieldChanged && icons.isLayoutRequested());
+        return limitChanged || (tierChanged && cap.isLayoutRequested()) || (nativeYieldChanged && icons.isLayoutRequested());
     }
 
     /**
@@ -971,12 +1005,12 @@ final class SbCapsule {
         if (bat == null) return;
         if (on) {
             if (bat.getVisibility() != View.GONE) {
+                batteryVisibility = bat.getVisibility();
                 bat.setVisibility(View.GONE);
-                hidBattery = true;
             }
-        } else if (hidBattery) {
-            bat.setVisibility(View.VISIBLE);
-            hidBattery = false;
+        } else if (batteryVisibility != -1) {
+            if (bat.getVisibility() == View.GONE) bat.setVisibility(batteryVisibility);
+            batteryVisibility = -1;
         }
     }
 
@@ -1173,7 +1207,7 @@ final class SbCapsule {
 
         /** 打开系统玻璃管线后用本模块的参数重写全部观感。 */
         void applyMaterial(boolean force) {
-            if (!on || !glassOn || !isAttachedToWindow()) {
+            if (!on || !glassOn || mSetMaterial == null || mRegion == null || !isAttachedToWindow()) {
                 if (applied && mClear != null) {
                     try {
                         mClear.invoke(this);
@@ -1394,7 +1428,7 @@ final class SbCapsule {
         private String time = "", speed = "0 B/s", temp = "";
         private int level = -1;
         private boolean charging, quick, powerSave, airplane;
-        private int net = NET_NONE, wifiArcs = 3, dds = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+        private int net = NET_NONE, wifiArcs = 3;
         private final List<Sim> sims = new ArrayList<>();
         // 所有已连接的 Wi-Fi 网络（双 WLAN 时为两个）：网络 → 信号格数；副 Wi-Fi 为默认网络以外的那个
         private final java.util.Map<Network, Integer> wifiNets = new java.util.HashMap<>();
@@ -1416,7 +1450,7 @@ final class SbCapsule {
         }
         private int wifi2 = -1; // 副 Wi-Fi 信号格数，没有副 Wi-Fi 时为 -1
 
-        // 几何（本视图坐标）。左侧文字区宽度 Lw（按当前挤压档位），圆环区宽度 Rw（永不缩放）
+        // 本视图坐标：左侧文字区 Lw、右侧图标区 Rw。
         private float H, padL, ringPadL, ringPadR, Lw, Rw;
         private float readoutBaseline = Float.NaN;
         float visW;            // 实际宽度 = Rw + Lw
@@ -1430,6 +1464,80 @@ final class SbCapsule {
         private int tierH = -1;
         private float tierDensity = -1f;
         private boolean tierDirty = true;
+        private int iosNarrowTier = -1, iosTightTier = -1;
+        private IosLayout.Row normalRow, tightRow;
+        private IosLayout rowOptions;
+        private boolean iosSlot;
+        private float iosLimit = Float.POSITIVE_INFINITY;
+        private boolean clippingOverridden, oldChildren, oldPadding, oldParent;
+
+        void syncClipping(boolean enable) {
+            if (clippingOverridden == enable || !(getParent() instanceof ViewGroup row)
+                    || !(row.getParent() instanceof ViewGroup parent)) return;
+            if (enable) {
+                oldChildren = row.getClipChildren();
+                oldPadding = row.getClipToPadding();
+                oldParent = parent.getClipChildren();
+            }
+            row.setClipChildren(!enable && oldChildren);
+            row.setClipToPadding(!enable && oldPadding);
+            parent.setClipChildren(!enable && oldParent);
+            clippingOverridden = enable;
+        }
+
+        boolean limitIosWidth(float available) {
+            // Only scale when even the last (signal + battery) tier is too wide.
+            float limit = style == IosLayout.STYLE && tierCount > 0 && available < tierW[tierCount - 1]
+                    ? (float) Math.floor(available) : Float.POSITIVE_INFINITY;
+            if (limit == iosLimit) return false;
+            iosLimit = limit;
+            requestLayout();
+            return true;
+        }
+
+        private final Runnable releaseSlot = () -> {
+            if (iosSlot && !wantsSlot()) setSlot(false);
+        };
+
+        private boolean wantsSlot() {
+            return on && style == IosLayout.STYLE && ios.hasNetwork(net, airplane, cellType());
+        }
+
+        private void setSlot(boolean value) {
+            if (value == iosSlot) return;
+            iosSlot = value;
+            tierDirty = true;
+            requestLayout();
+        }
+
+        private void networkChanged() {
+            if (style == IosLayout.STYLE) {
+                refreshRow();
+                if (wantsSlot()) {
+                    MAIN.removeCallbacks(releaseSlot);
+                    setSlot(true);
+                } else if (iosSlot && !MAIN.hasCallbacks(releaseSlot)) {
+                    MAIN.postDelayed(releaseSlot, 300);
+                }
+            }
+            invalidate();
+        }
+
+        private void refreshRow() {
+            if (style != IosLayout.STYLE) return;
+            boolean roam = false;
+            if (!airplane && ios.roaming) {
+                for (Sim sim : sims) roam |= sim.inService && sim.roaming;
+            }
+            if (rowOptions == ios && normalRow.showR == roam
+                    && normalRow.digitsWidth == ios.rightDigitsWidth(level)
+                    && normalRow.outsideBolt == (charging && !ios.inlineBolt)) return;
+            rowOptions = ios;
+            normalRow = ios.new Row(roam, charging, false, level);
+            tightRow = ios.new Row(roam, charging, true, level);
+            tierDirty = true;
+            requestLayout();
+        }
 
         /** 第一个可见内容（文字，没有文字时为圆环）左端 x（本视图坐标）。 */
         float contentLeft() {
@@ -1459,8 +1567,11 @@ final class SbCapsule {
             tierH = h;
             tierDensity = d;
             tierDirty = false;
-            glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain);
-            float glyphW = glyph.width();
+            iosNarrowTier = iosTightTier = -1;
+            if (style != IosLayout.STYLE)
+                glyph.configure(h, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain);
+            float glyphW = style == IosLayout.STYLE
+                    ? normalRow.width(iosSlot) * normalRow.pixelScale(iosSlot, d, h) : glyph.width();
             float rPadR = h * 0.12f;
             boolean customSpeed = useCustomSpeed();
             boolean nativeSpeed = useNativeSpeed();
@@ -1484,8 +1595,21 @@ final class SbCapsule {
                 else if (customSpeed) addTier(false, true, false, true, h, glyphW, rPadR, false);
                 if (showTemp) addTier(false, false, true, true, h, glyphW, rPadR, false);
             }
-            // 末档：纯电池圆环（永不缩放，始终兜底）
+            // 去掉读数，必要时再收起 iOS 网络槽。
             addTier(false, false, false, true, h, glyphW, rPadR, false);
+            if (style == IosLayout.STYLE) {
+                // Reclaim the inset and tighten gaps before dropping the network slot.
+                float tightW = tightRow.width(iosSlot) * tightRow.pixelScale(iosSlot, d, h);
+                if (tightW + rPadR < tierW[tierCount - 1] - .5f) {
+                    iosTightTier = tierCount;
+                    addTier(false, false, false, true, h, tightW, rPadR, true);
+                }
+                if (iosSlot) {
+                    iosNarrowTier = tierCount;
+                    float minW = tightRow.width(false) * tightRow.pixelScale(false, d, h);
+                    addTier(false, false, false, true, h, minW, rPadR, true);
+                }
+            }
             if (capSqueezeTier >= tierCount) {
                 capSqueezeTier = tierCount - 1;
                 squeezeTier = capSqueezeTier;
@@ -1537,7 +1661,7 @@ final class SbCapsule {
             readouts.configure(h, textK, tierClock[t], tierSpeed[t], tierTemp[t], tierCompact[t]);
         }
 
-        /** 返回能完整装入 availW 的最丰富档位索引（0..tierCount-1）；空间极窄时返回末档（纯圆环）。 */
+        /** 返回能完整装入 availW 的最丰富档位索引，空间极窄时返回末档。 */
         int pickTier(float availW) {
             if (keyguard || tierCount <= 1) return TIER_FULL;
             for (int t = TIER_FULL; t < tierCount - 1; t++) {
@@ -1563,6 +1687,7 @@ final class SbCapsule {
         private final BroadcastReceiver rx = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
+                if (!listening) return;
                 String a = i.getAction();
                 if (a == null) return;
                 switch (a) {
@@ -1586,8 +1711,18 @@ final class SbCapsule {
                         readAirplane();
                         break;
                     case ACTION_DDS:
-                        dds = SubscriptionManager.getDefaultDataSubscriptionId();
-                        invalidate();
+                        if (dataSim != null) dataSim.readRoute();
+                        break;
+                    case android.media.AudioManager.RINGER_MODE_CHANGED_ACTION:
+                    case android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED:
+                    case android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED:
+                        if (!keyguard && wCap.get() == Cap.this) {
+                            try {
+                                iosClock.refreshStatus();
+                            } catch (RuntimeException error) {
+                                Log.w(TAG, "Clock status unavailable", error);
+                            }
+                        }
                         break;
                     default:
                         break;
@@ -1595,29 +1730,22 @@ final class SbCapsule {
             }
         };
 
-        private final ConnectivityManager.NetworkCallback netCb = new ConnectivityManager.NetworkCallback() {
-            @Override
-            public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
-                defNet = n;
-                defaultCaps = nc;
-                updateNetwork();
-                updateWifi2();
-            }
+        private SbDataSim dataSim;
+        private final Runnable dataChanged = this::onDataChanged;
 
-            @Override
-            public void onLost(Network n) {
-                if (defNet != null && !defNet.equals(n)) return;
-                defNet = null;
-                defaultCaps = null;
-                updateNetwork();
-                updateWifi2();
-            }
-        };
+        private void onDataChanged() {
+            if (!listening || dataSim == null) return;
+            defNet = dataSim.network();
+            defaultCaps = dataSim.capabilities();
+            updateNetwork();
+            updateWifi2();
+        }
 
         // The user VPN is not necessarily reported as SystemUI's default network.
         private final ConnectivityManager.NetworkCallback vpnCb = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
+                if (!listening) return;
                 if (isVpn(nc)) {
                     int route = physicalMask(nc);
                     vpnNetworks.put(n, route == 0 ? SbGlyph.VPN_UNKNOWN_ROUTE : route);
@@ -1647,6 +1775,7 @@ final class SbCapsule {
         private final ConnectivityManager.NetworkCallback wifiCb = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onCapabilitiesChanged(Network n, NetworkCapabilities nc) {
+                if (!listening) return;
                 if (!isWifi(nc)) {
                     if (wifiNets.remove(n) != null) updateWifi2();
                     return;
@@ -1700,14 +1829,13 @@ final class SbCapsule {
                     }
                 };
 
-        /** 一张卡：信号等级、是否有服务、网络制式。回调在主线程。 */
+        /** 卡槽信号和漫游按各自订阅读取，制式只由当前数据卡的回调提供。 */
         private final class Sim extends TelephonyCallback implements TelephonyCallback.SignalStrengthsListener,
-                TelephonyCallback.ServiceStateListener, TelephonyCallback.DisplayInfoListener {
+                TelephonyCallback.ServiceStateListener {
             final int subId;
             final TelephonyManager tm;
             int lv;
-            boolean inService = true;
-            String type = "";
+            boolean inService = true, roaming;
 
             Sim(int subId, TelephonyManager tm) {
                 this.subId = subId;
@@ -1723,14 +1851,10 @@ final class SbCapsule {
             @Override
             public void onServiceStateChanged(ServiceState ss) {
                 inService = ss.getState() == ServiceState.STATE_IN_SERVICE;
-                invalidate();
+                roaming = ss.getRoaming();
+                networkChanged();
             }
 
-            @Override
-            public void onDisplayInfoChanged(TelephonyDisplayInfo d) {
-                type = typeName(d);
-                invalidate();
-            }
         }
 
         Cap(Context c, boolean keyguard) {
@@ -1744,9 +1868,18 @@ final class SbCapsule {
 
         // ---------- 生命周期与数据源 ----------
 
+        private boolean listening;
+
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
+            if (on) startListening();
+        }
+
+        private void startListening() {
+            if (listening) return;
+            listening = true;
+            refreshRow();
             Context c = getContext();
             IntentFilter f = new IntentFilter();
             f.addAction(Intent.ACTION_BATTERY_CHANGED);
@@ -1754,6 +1887,9 @@ final class SbCapsule {
                 f.addAction(Intent.ACTION_TIME_TICK);
                 f.addAction(Intent.ACTION_TIME_CHANGED);
                 f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+                f.addAction(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
+                f.addAction(android.app.NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED);
+                f.addAction(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED);
             }
             f.addAction(WifiManager.RSSI_CHANGED_ACTION);
             f.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
@@ -1778,11 +1914,8 @@ final class SbCapsule {
                 powerSave = pm != null && pm.isPowerSaveMode();
             } catch (Throwable ignored) {
             }
-            try {
-                c.getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(netCb, MAIN);
-            } catch (Throwable t) {
-                Log.w(TAG, "sb capsule network callback failed", t);
-            }
+            dataSim = SbDataSim.attach(c, dataChanged);
+            onDataChanged();
             try {
                 ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
                 if (cm != null) cm.registerNetworkCallback(new android.net.NetworkRequest.Builder()
@@ -1796,7 +1929,6 @@ final class SbCapsule {
             } catch (Throwable t) {
                 Log.w(TAG, "sb capsule subscription listener failed", t);
             }
-            dds = SubscriptionManager.getDefaultDataSubscriptionId();
             rebuildSims();
             if (!keyguard) {
                 updateTime();
@@ -1808,16 +1940,24 @@ final class SbCapsule {
 
         @Override
         protected void onDetachedFromWindow() {
+            stopListening();
+            super.onDetachedFromWindow();
+        }
+
+        private void stopListening() {
+            if (!listening) return;
+            listening = false;
             removeCallbacks(tick);
+            MAIN.removeCallbacks(releaseSlot);
+            iosSlot = false;
+            tierDirty = true;
             Context c = getContext();
             try {
                 c.unregisterReceiver(rx);
             } catch (Throwable ignored) {
             }
-            try {
-                c.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(netCb);
-            } catch (Throwable ignored) {
-            }
+            if (dataSim != null) dataSim.detach(dataChanged);
+            dataSim = null;
             try {
                 c.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifiCb);
             } catch (Throwable ignored) {
@@ -1839,13 +1979,14 @@ final class SbCapsule {
             }
             for (Sim s : sims) unregister(s);
             sims.clear();
-            super.onDetachedFromWindow();
         }
 
         @Override
         protected void onConfigurationChanged(Configuration cfg) {
             super.onConfigurationChanged(cfg);
             tierDirty = true;
+            if (!keyguard && on && style == IosLayout.STYLE && !hideClock)
+                updateIosClock(wClock.get());
             if (!keyguard) cancelRecover();
             updateTime();
             requestLayout();
@@ -1883,12 +2024,20 @@ final class SbCapsule {
             }
             if (a != airplane) {
                 airplane = a;
-                invalidate();
+                networkChanged();
             }
         }
 
         void reload() {
             tierDirty = true;
+            if (!on) {
+                stopListening();
+                return;
+            }
+            refreshRow();
+            if (isAttachedToWindow()) startListening();
+            MAIN.removeCallbacks(releaseSlot);
+            setSlot(wantsSlot());
             vpnPaintedNet = NET_NONE;
             if (isAttachedToWindow()) updateNetwork();
             lastBytes = -1;
@@ -1910,6 +2059,7 @@ final class SbCapsule {
             level = lv < 0 || sc <= 0 ? -1 : Math.round(lv * 100f / sc);
             charging = plugged && (st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL);
             quick = charging && (engine == 1 || engine == 3);
+            refreshRow();
             temp = t == Integer.MIN_VALUE ? "" : String.format(Locale.US, "%.1f°C", t / 10f);
             invalidate();
         }
@@ -1946,14 +2096,11 @@ final class SbCapsule {
                 int rssi = info.getRssi();
                 if (rssi != Integer.MIN_VALUE && rssi > -127) wifiArcs = arcsFor(rssi);
             }
-            if (n != net) {
-                net = n;
-                dds = SubscriptionManager.getDefaultDataSubscriptionId();
-            }
+            net = n;
             if (vpnTransport != target || vpnPaintedNet != net) vpnPaintedNet = NET_NONE;
             vpnTransport = target;
             syncVpnIcon();
-            invalidate();
+            networkChanged();
         }
 
         private void onRssi(int rssi) {
@@ -1977,6 +2124,7 @@ final class SbCapsule {
         }
 
         private void rebuildSims() {
+            if (!listening) return;
             if (!isAttachedToWindow()) return;
             List<Integer> ids = new ArrayList<>();
             try {
@@ -1992,8 +2140,11 @@ final class SbCapsule {
             }
             boolean same = ids.size() == sims.size();
             for (int i = 0; same && i < ids.size(); i++) same = ids.get(i) == sims.get(i).subId;
-            dds = SubscriptionManager.getDefaultDataSubscriptionId();
-            if (same) return;
+            if (dataSim != null) dataSim.readRoute();
+            if (same) {
+                networkChanged();
+                return;
+            }
             for (Sim s : sims) unregister(s);
             sims.clear();
             TelephonyManager base = getContext().getSystemService(TelephonyManager.class);
@@ -2009,8 +2160,8 @@ final class SbCapsule {
                     }
                 }
             }
-            Log.i(TAG, "sb capsule sims=" + ids + " dds=" + dds);
-            invalidate();
+            Log.i(TAG, "sb capsule active SIMs=" + sims.size());
+            networkChanged();
         }
 
         private void unregister(Sim s) {
@@ -2053,7 +2204,7 @@ final class SbCapsule {
             invalidate();
         }
 
-        private void geom(int h, int tier) {
+        private void geom(int h, int tier, float maxWidth) {
             H = h;
             boolean compact = false;
             if (!keyguard) {
@@ -2061,7 +2212,7 @@ final class SbCapsule {
                 int t = Math.max(0, Math.min(tier, Math.max(0, tierCount - 1)));
                 compact = tierCount > 0 && tierCompact[t];
                 applyReadoutsForTier(h, t);
-            } else {
+            } else if (style != IosLayout.STYLE) {
                 glyph.configure(H, px(this, ringDp), ringWK, dotK, style, layout, showDualWifi, drain);
             }
             boolean empty = keyguard || readouts.width() <= 0f;
@@ -2070,6 +2221,18 @@ final class SbCapsule {
             ringPadL = empty ? (!keyguard && tier > TIER_FULL ? 0f : H * 0.1f) : 0f;
             ringPadR = H * 0.12f;
             Lw = empty ? 0f : padL + readouts.width() + gapR;
+            if (style == IosLayout.STYLE) {
+                float density = getResources().getDisplayMetrics().density;
+                float room = Math.min(maxWidth, iosLimit);
+                if (room < ringPadL + ringPadR + tightRow.width(false) * density) ringPadL = ringPadR = 0;
+                room -= Lw + ringPadL + ringPadR;
+                boolean tight = (!keyguard && (tier == iosTightTier || tier == iosNarrowTier))
+                        || normalRow.width(iosSlot) * normalRow.pixelScale(iosSlot, density, h) > room + .5f;
+                IosLayout.Row row = tight ? tightRow : normalRow;
+                boolean network = iosSlot && (keyguard || tier != iosNarrowTier)
+                        && row.width(true) * row.pixelScale(true, density, h) <= room + .5f;
+                glyph.configureIos(ios, row, h, density, network, room);
+            }
             Rw = ringPadL + glyph.width() + ringPadR;
         }
 
@@ -2092,8 +2255,16 @@ final class SbCapsule {
                     squeezeTier = tier;
                 }
             }
-            geom(h, tier);
-            // 电池圆环大小（glyph.width()）永不缩放；仅通过挤压档位渐进隐藏次要读数
+            try {
+                geom(h, tier, MeasureSpec.getMode(wSpec) == MeasureSpec.UNSPECIFIED
+                        ? Float.POSITIVE_INFINITY : MeasureSpec.getSize(wSpec));
+            } catch (RuntimeException error) {
+                if (style != IosLayout.STYLE) throw error;
+                disableIos(error);
+                setMeasuredDimension(0, h);
+                return;
+            }
+            // iOS 样式在 geom 中根据系统测量约束及原子岛边界限制最终宽度。
             visW = Rw + Lw;
             if (DEBUG) Log.i(TAG, "sb capsule measure tier=" + tier + " Lw=" + Lw + " Rw=" + Rw);
             setMeasuredDimension((int) Math.ceil(visW), h);
@@ -2104,6 +2275,21 @@ final class SbCapsule {
         @Override
         protected void onDraw(Canvas c) {
             if (!on || H <= 0) return;
+            if (style != IosLayout.STYLE) {
+                drawContent(c);
+                return;
+            }
+            int save = c.save();
+            try {
+                drawContent(c);
+            } catch (RuntimeException error) {
+                disableIos(error);
+            } finally {
+                c.restoreToCount(save);
+            }
+        }
+
+        private void drawContent(Canvas c) {
             if (Lw > 0) readouts.draw(c, padL + readouts.width(), H / 2f, time, speed, temp, fg, readoutBaseline);
             glyphData.level = level;
             glyphData.charging = charging;
@@ -2116,8 +2302,10 @@ final class SbCapsule {
             glyphData.wifi2 = wifi2;
             glyphData.cellType = airplane ? "" : cellType();
             glyphData.simCount = airplane ? 0 : Math.min(sims.size(), glyphData.signal.length);
+            glyphData.roaming = false;
             for (int i = 0; i < glyphData.simCount; i++) {
                 Sim sim = sims.get(i);
+                glyphData.roaming |= sim.inService && sim.roaming;
                 glyphData.signal[i] = sim.inService ? sim.lv : 0;
             }
             boolean painted = glyph.draw(c, visW - ringPadR - glyph.width() / 2f, H / 2f,
@@ -2128,12 +2316,12 @@ final class SbCapsule {
 
         /** 当前数据卡的网络制式（4G / 5G 等），没有时为空串。 */
         private String cellType() {
-            String t = "";
-            for (Sim m : sims) if (m.subId == dds) t = m.type;
-            if (t.isEmpty() && !sims.isEmpty()) t = sims.get(0).type;
-            return t;
+            if (dataSim == null || !SbDataSim.valid(dataSim.id())) return "";
+            for (Sim sim : sims) {
+                if (sim.subId == dataSim.id()) return sim.inService ? dataSim.label() : "";
+            }
+            return "";
         }
-
     }
 
     // ---------------- 工具 ----------------
@@ -2155,7 +2343,7 @@ final class SbCapsule {
     }
 
     /** 状态栏网络制式：5G-A（NR_ADVANCED）、5G（NR / NSA）、4G、3G、2G。 */
-    private static String typeName(TelephonyDisplayInfo d) {
+    static String typeName(TelephonyDisplayInfo d) {
         switch (d.getOverrideNetworkType()) {
             case TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED:
                 return "5GA";
@@ -2165,7 +2353,11 @@ final class SbCapsule {
             default:
                 break;
         }
-        switch (d.getNetworkType()) {
+        return networkName(d.getNetworkType());
+    }
+
+    static String networkName(int networkType) {
+        switch (networkType) {
             case TelephonyManager.NETWORK_TYPE_NR:
                 return "5G";
             case TelephonyManager.NETWORK_TYPE_LTE:

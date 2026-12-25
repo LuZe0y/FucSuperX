@@ -42,6 +42,52 @@ final class I18nSub {
         put(m, "双 WLAN", "Dual Wi-Fi");
         put(m, "5G 快充", "5G · Fast");
         put(m, "飞行模式", "Airplane");
+        put(m, "单卡", "Single SIM");
+        put(m, "无服务", "No service");
+        put(m, "漫游", "Roaming");
+        put(m, "圆角信号格、扇形 Wi-Fi 与横向电池。单卡一排，双卡上下排列。",
+                "Rounded bars, fan-shaped Wi-Fi and a horizontal battery. Two SIMs use stacked rows.");
+        put(m, "信号与电池", "Signal & battery");
+        put(m, "大号网络制式", "Large network label");
+        put(m, "使用移动数据时显示，空间不足时自动收起", "Show on mobile data when space permits");
+        put(m, "漫游标记", "Roaming indicator");
+        put(m, "任一卡漫游时显示 R", "Show R when either SIM is roaming");
+        put(m, "电池内显示闪电", "Bolt inside battery");
+        put(m, "关闭后在电池左侧显示闪电", "Turn off to show the bolt beside the battery");
+        put(m, "附加读数", "Extra readouts");
+        put(m, "沿用下方的网速和电池温度设置", "Use the network speed and temperature settings below");
+        put(m, "整体大小", "Overall size");
+        put(m, "移动信号", "Cellular signal");
+        put(m, "横向电池", "Battery");
+        put(m, "制式字重", "Network label weight");
+        put(m, "电量字重", "Battery number weight");
+        put(m, "图标间距", "Icon spacing");
+        put(m, "信号与 Wi-Fi", "Signal to Wi-Fi");
+        put(m, "Wi-Fi 与电池", "Wi-Fi to battery");
+        put(m, "信号与制式", "Signal to label");
+        put(m, "制式与电池", "Label to battery");
+        put(m, "右侧留白", "Right inset");
+        put(m, "图标垂直偏移", "Vertical icon offset");
+        put(m, "左侧系统时钟", "System clock on the left");
+        put(m, "时钟后状态图标", "Status icon after clock");
+        put(m, "依次优先显示勿扰、静音、振动或闹钟", "Show the first active mode in order of priority – Do Not Disturb, silent, vibrate or alarm");
+        put(m, "时钟大小", "Clock size");
+        put(m, "时钟字重", "Clock weight");
+        put(m, "时钟水平偏移", "Horizontal clock offset");
+        put(m, "时钟垂直偏移", "Vertical clock offset");
+        put(m, "0 跟随系统", "Set to 0 to use the system value");
+        put(m, "导入 iOS-Signal 预设", "Import iOS-Signal preset");
+        put(m, "粘贴 iOS-Signal 预设 JSON", "Paste an iOS-Signal JSON preset");
+        put(m, "预设无效、无兼容项或超过 16 KiB", "Invalid preset, no compatible fields, or larger than 16 KiB");
+        put(m, "写入 %d 项，跳过 %d 项。仅转换缩放、间距、时钟字号与字重、制式和闪电开关。应用前自动备份当前参数。",
+                "Apply %d fields and skip %d. Supported fields include scales, gaps, clock size and weight, network label and bolt toggles. Your current settings will be backed up first.");
+        put(m, "导入 iOS 预设前", "Before iOS import");
+        put(m, "已应用兼容参数", "Compatible settings applied");
+        put(m, "显示", "Display");
+        put(m, "大小", "Size");
+        put(m, "间距", "Gaps");
+        put(m, "时钟", "Clock");
+        put(m, "时间移至右侧时，请在下方调整读数大小", "For a right-side clock, adjust the readout size below");
 
         put(m, "图标样式", "Icon style");
         put(m, "圆环", "Ring");
@@ -72,7 +118,12 @@ final class I18nSub {
         put(m, "左侧图标", "Left icon");
 
         put(m, "留空", "Empty");
-        put(m, "电量数字", "Battery %");
+        put(m, "电池样式", "Battery style");
+        put(m, "经典", "Classic");
+        put(m, "电量数字", "Battery level");
+        put(m, "隐藏", "Hidden");
+        put(m, "电池内", "Inside");
+        put(m, "电池右侧", "Right");
         put(m, "电量与闪电", "Battery & Bolt");
         put(m, "自动网络", "Auto Network");
         put(m, "主 Wi-Fi", "Primary Wi-Fi");
