@@ -128,8 +128,8 @@ final class LauncherRecents {
     }
 
     private void loadConfig() {
-        hideClear = !"0".equals(Conf.get(RecentsConfig.HIDE_CLEAR, "1").trim());
-        cornerOn = !"0".equals(Conf.get(RecentsConfig.CORNER_ON, "1").trim());
+        hideClear = !"0".equals(Conf.get(RecentsConfig.HIDE_CLEAR, "0").trim());
+        cornerOn = !"0".equals(Conf.get(RecentsConfig.CORNER_ON, "0").trim());
         radiusDp = RecentsConfig.radius(Conf.get(RecentsConfig.CORNER_RADIUS,
                 String.valueOf(RecentsConfig.DEFAULT_RADIUS)));
     }

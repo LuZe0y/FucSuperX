@@ -385,7 +385,7 @@ public class SettingsActivity extends Activity {
         heading(I18n.t("任务卡片"), false);
         Card cards = card();
         final Card[] cornerRef = new Card[1];
-        cards.toggle(I18n.t("自定义圆角"), I18n.t("同时调整任务卡片和应用缩略图"), RecentsConfig.CORNER_ON, "1",
+        cards.toggle(I18n.t("自定义圆角"), I18n.t("同时调整任务卡片和应用缩略图"), RecentsConfig.CORNER_ON, "0",
                 enabled -> {
                     if (cornerRef[0] != null) cornerRef[0].setVisibility(enabled ? View.VISIBLE : View.GONE);
                 });
@@ -395,10 +395,10 @@ public class SettingsActivity extends Activity {
                 I18n.f("0–%d dp，点按数值恢复 %d dp", RecentsConfig.MAX_RADIUS, RecentsConfig.DEFAULT_RADIUS),
                 RecentsConfig.CORNER_RADIUS, String.valueOf(RecentsConfig.DEFAULT_RADIUS),
                 0f, RecentsConfig.MAX_RADIUS, 1f, false, 0, "dp");
-        corner.setVisibility(flag(RecentsConfig.CORNER_ON, "1") ? View.VISIBLE : View.GONE);
+        corner.setVisibility(flag(RecentsConfig.CORNER_ON, "0") ? View.VISIBLE : View.GONE);
 
         heading(I18n.t("底部操作"), true);
-        card().toggle(I18n.t("隐藏清除栏"), null, RecentsConfig.HIDE_CLEAR, "1");
+        card().toggle(I18n.t("隐藏清除栏"), null, RecentsConfig.HIDE_CLEAR, "0");
         footer(I18n.t("修改即时生效，仅保存在本机。"));
     }
 
