@@ -216,6 +216,12 @@ final class SbCapsule {
     void install(ClassLoader cl) throws Throwable {
         load();
         Conf.subscribe(k -> {
+            if (k != null && k.startsWith("sb_burn_in")) {
+                MAIN.post(() -> {
+                    Bg bg = wBg.get();
+                    if (bg != null && bg.isAttachedToWindow()) bg.setBurnIn(true);
+                });
+            }
             if (k != null && k.startsWith("sb_capsule")) { // 参数包开关切换时以代表键 sb_capsule_tint 通知
                 MAIN.post(() -> {
                     load();
@@ -515,6 +521,8 @@ final class SbCapsule {
             return;
         }
         LinearLayout ll = (LinearLayout) sys;
+        Bg previous = wBg.get();
+        if (previous != null) previous.setBurnIn(false);
         iosClock.restore();
 
         Context ctx = psbv.getContext();
@@ -522,7 +530,7 @@ final class SbCapsule {
         ll.addView(cap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(psbv, CONTENT_DP)));
         // 玻璃挂在 PhoneStatusBarView（FrameLayout）最底层、横向铺满：RelativeLayout 会把子视图高度限制在自身高度，
         // 玻璃就比内容矮。区域按窗口坐标每帧计算，竖直方向与内容同一个中心
-        Bg bg = new Bg(ctx);
+        Bg bg = new Bg(psbv, sys);
         android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, px(psbv, hDp), android.view.Gravity.TOP);
         ((ViewGroup) psbv).addView(bg, 0, lp);
@@ -649,7 +657,9 @@ final class SbCapsule {
         if (cap.getHeight() <= 0 || bg.getHeight() <= 0) return;
         sys.getLocationOnScreen(locA);
         ps.getLocationOnScreen(locB);
-        float barTop = locB[1];
+        // Cap 已继承 status_bar_contents 的平移。边界也要一起移动，否则满高内容会被夹回原位。
+        float dy = bg.contentsY();
+        float barTop = locB[1] + dy;
         float c = locA[1] + sys.getHeight() / 2f;
         if (centerAnchor) {
             float rowCy = paddedCenterY(sys);
@@ -660,7 +670,7 @@ final class SbCapsule {
                 batteryCy = rowCy + nativeBatteryOffsetDp * density;
             }
             float anchored = SbAlignment.anchorCenter(nativeIconsCenter(wIcons.get()), batteryCy,
-                    nativeContentCenter(wClock.get(), 0), rowCy, paddedCenterY(ps));
+                    nativeContentCenter(wClock.get(), 0), rowCy, paddedCenterY(ps) + dy);
             if (Float.isFinite(anchored)) c = anchored;
         }
         float manualOffset = px(ps, SbAlignment.offsetDp(centerAnchor, centerOffset));
@@ -728,18 +738,20 @@ final class SbCapsule {
 
         ps.getLocationOnScreen(locB);
         endRef.getLocationOnScreen(locA);
+        Bg bg = wBg.get();
+        float barLeft = locB[0] + (bg == null ? 0f : bg.contentsX());
         float endLeft0 = locA[0] - endRef.getTranslationX();
         float endRight0 = endLeft0 + endRef.getWidth();
         boolean rtl = sys.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
 
         // A wrap-content row reflects our last tier, so it cannot serve as the recovery budget.
         if (style == IosLayout.STYLE && endRef == sys) {
-            float center = locB[0] + ps.getWidth() / 2f;
+            float center = barLeft + ps.getWidth() / 2f;
             if (rtl) endRight0 = center;
             else endLeft0 = center;
         }
-        float safeLeft = Math.max(locB[0] + ps.getPaddingLeft(), endLeft0);
-        float safeRight = Math.min(locB[0] + ps.getWidth() - ps.getPaddingRight(), endRight0);
+        float safeLeft = Math.max(barLeft + ps.getPaddingLeft(), endLeft0);
+        float safeRight = Math.min(barLeft + ps.getWidth() - ps.getPaddingRight(), endRight0);
 
         float islandW = readFloat(icons, fIsland, 0f);
         float avoidTx = readFloat(icons, fAvoidTx, 0f);
@@ -750,12 +762,13 @@ final class SbCapsule {
         if (active) {
             float gap = Math.max(sysMargin, px(ps, ISLAND_GAP_DP));
             float screenCenter = ps.getResources().getDisplayMetrics().widthPixels / 2f;
+            float adjustment = bg == null ? 0f : bg.islandAdjustment(rtl);
             if (!rtl) {
                 edge = screenCenter + islandW / 2f + avoidTx + gap;
-                availW = Math.max(0f, safeRight - Math.max(safeLeft, edge));
+                availW = Math.max(0f, safeRight - Math.max(safeLeft, edge - adjustment));
             } else {
                 edge = screenCenter - islandW / 2f + avoidTx - gap;
-                availW = Math.max(0f, Math.min(safeRight, edge) - safeLeft);
+                availW = Math.max(0f, Math.min(safeRight, edge - adjustment) - safeLeft);
             }
         } else {
             availW = Math.max(0f, safeRight - safeLeft);
@@ -831,7 +844,6 @@ final class SbCapsule {
         if (tierChanged || nativeYieldChanged || edgeChanged) {
             lastIslandEdge = active ? edge : Float.NaN;
             if (!icons.isLayoutRequested()) icons.requestLayout();
-            Bg bg = wBg.get();
             if (bg != null) bg.invalidate();
         }
         return limitChanged || (tierChanged && cap.isLayoutRequested()) || (nativeYieldChanged && icons.isLayoutRequested());
@@ -859,6 +871,8 @@ final class SbCapsule {
         icons.getLocationOnScreen(locA);
         float iconsLeft0 = locA[0] - icons.getTranslationX();
         boolean rtl = icons.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+        Bg bg = wBg.get();
+        if (bg != null) iconsLeft0 += bg.islandAdjustment(rtl);
         boolean hideAll = squeezeTier > TIER_FULL || nativeSpeedYielded;
         boolean checkEdge = !hideAll && islandActive && !Float.isNaN(islandEdgeScreen);
         // Do not drop the native VPN fallback as a secondary icon.
@@ -1265,32 +1279,110 @@ final class SbCapsule {
 
     /** 垫在整个状态栏下面的玻璃长胶囊（横向铺满屏幕，左右各留 6dp，竖直中心对齐原子岛）。 */
     private final class Bg extends View {
+        private static final String SHIFT_TAG = "FucSbBurnIn";
+        private final View contents;
+        private final SbBurnIn burnIn;
+        private boolean traceShift;
+        private float lastX = Float.NaN, lastY = Float.NaN;
         private final RectF region = new RectF();
         private final RectF tmpRegion = new RectF();
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private boolean material, applied;
         private float lastAlpha = -1f;
         private final ViewTreeObserver.OnPreDrawListener pre = () -> {
-            if (!on) return true;
+            if (this != wBg.get()) return true;
+            if (!on) {
+                if (traceShift) tracePosition();
+                return true;
+            }
             syncBattery();
             if (syncHeight()) return false;
             if (syncSqueeze(false)) return false;
             alignAll();
             update();
+            if (traceShift) tracePosition();
             return true;
         };
 
-        Bg(Context c) {
-            super(c);
+        Bg(View bar, View sys) {
+            super(bar.getContext());
+            int id = getResources().getIdentifier("status_bar_contents", "id", SYSUI);
+            ViewParent parent = sys.getParent();
+            while (parent instanceof View v && v != bar && v.getId() != id) parent = v.getParent();
+            contents = id != 0 && parent instanceof View v && v != bar ? v : null;
+            burnIn = bindBurnIn(bar);
             setWillNotDraw(false);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             setClickable(false);
             setFocusable(false);
         }
 
+        private SbBurnIn bindBurnIn(View bar) {
+            if (contents == null) return null;
+            try {
+                Class<?> facade = bar.getClass().getClassLoader().loadClass("com.vivo.common.utils.SystemPropertiesFacade");
+                if (!Boolean.TRUE.equals(facade.getDeclaredMethod("isAmoled").invoke(null))) return null;
+                return new SbBurnIn(bar, contents);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                Log.w(TAG, "sb capsule: native burn-in movement unavailable", e);
+                return null;
+            }
+        }
+
+        void setBurnIn(boolean attached) {
+            if (!attached) setTranslationX(0f);
+            if (burnIn == null) return;
+            try {
+                traceShift = attached && Log.isLoggable(SHIFT_TAG, Log.DEBUG);
+                boolean enabled = attached && "1".equals(Conf.get(SbBurnIn.PROP_ON, "1"));
+                String mode = enabled ? Conf.get(SbBurnIn.PROP_MODE, SbBurnIn.ALL).trim() : SbBurnIn.ALL;
+                String selected = SbBurnIn.CUSTOM.equals(mode) ? Conf.get(SbBurnIn.PROP_PKGS, "") : "";
+                if (burnIn.configure(enabled, mode, selected, contents.getTranslationX(), contents.getTranslationY())) {
+                    contents.setTranslationX(0f);
+                    contents.setTranslationY(0f);
+                }
+                if (traceShift) {
+                    lastX = lastY = Float.NaN;
+                    Log.d(SHIFT_TAG, "enabled=" + enabled + " mode=" + mode + " empty=" + selected.isEmpty());
+                }
+                if (attached) contents.invalidate();
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                Log.w(TAG, "sb capsule: cannot update native burn-in movement", e);
+            }
+        }
+
+        /** 仅在按标签开启调试时记录位移，不记录前台应用或名单。 */
+        private void tracePosition() {
+            float dx = contentsX(), dy = contentsY();
+            if (dx == lastX && dy == lastY) return;
+            lastX = dx;
+            lastY = dy;
+            Cap cap = wCap.get();
+            String detail = "";
+            if (on && cap != null) {
+                cap.getLocationOnScreen(locA);
+                getLocationOnScreen(locB);
+                detail = " cap=" + locA[0] + "," + locA[1] + " bg=" + locB[0] + "," + locB[1];
+            }
+            Log.d(SHIFT_TAG, "native=" + dx + "," + dy + " custom=" + on + detail);
+        }
+
+        float contentsX() {
+            return contents == null ? 0f : contents.getTranslationX();
+        }
+
+        float contentsY() {
+            return contents == null ? 0f : contents.getTranslationY();
+        }
+
+        float islandAdjustment(boolean rtl) {
+            return burnIn == null ? 0f : burnIn.islandAdjustment(contentsX(), rtl);
+        }
+
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
+            setBurnIn(this == wBg.get());
             getViewTreeObserver().addOnPreDrawListener(pre);
             applied = false;
             post(() -> applyMaterial(true));
@@ -1299,6 +1391,7 @@ final class SbCapsule {
         @Override
         protected void onDetachedFromWindow() {
             getViewTreeObserver().removeOnPreDrawListener(pre);
+            setBurnIn(false);
             cancelRecover();
             applied = false;
             material = false;
@@ -1392,6 +1485,9 @@ final class SbCapsule {
             Cap cap = wCap.get();
             View ps = wPsbv.get();
             if (sys == null || cap == null || ps == null || cap.visW <= 0) return;
+            // 玻璃是 contents 的兄弟视图。先同步 X，再在同一坐标系内做越界修正。
+            float dx = contentsX();
+            if (getTranslationX() != dx) setTranslationX(dx);
             getLocationInWindow(wa);
             boolean rtl = sys.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
 

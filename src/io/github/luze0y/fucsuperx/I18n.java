@@ -5,7 +5,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 轻量多语言支持：默认简体中文（zh），支持 English（en）。
+ * 轻量多语言支持：默认跟随系统，中文环境用简体中文（zh），其他环境用 English（en）。
  * 译文按需延迟加载；简体中文模式下直接返回原文，不加载译文表。
  */
 final class I18n {
@@ -57,6 +57,9 @@ final class I18n {
     static String f(String zhFmt, Object... args) {
         if (zhFmt == null) return "";
         String fmt = t(zhFmt);
+        if (lang() == EN && args != null && args.length == 1 && Integer.valueOf(1).equals(args[0])) {
+            fmt = I18nMain.singular(zhFmt, fmt);
+        }
         try {
             return String.format(locale(), fmt, args);
         } catch (RuntimeException e) {

@@ -35,6 +35,7 @@ public final class PreferencesIntegrationTest {
             return PREFS;
         }, "host-tests");
         Conf.subscribe(EVENTS::add);
+        burnInPreferences();
         importAndEdit();
         groupSwitches();
         defaultRestoration();
@@ -42,6 +43,29 @@ public final class PreferencesIntegrationTest {
         notificationDelivery();
         unavailableServiceAndCommitFailure();
         System.out.println("PASS: " + checks + " preference integration assertions (compiled Prop/Conf, host fakes)");
+    }
+
+    private static void burnInPreferences() throws Exception {
+        reset(DEFAULTS);
+        check(Prop.set(SbBurnIn.PROP_ON, "1"), "independent burn-in toggle");
+        check(Prop.set(SbBurnIn.PROP_MODE, SbBurnIn.CUSTOM), "select custom burn-in scope");
+        check(Prop.setRaw(SbBurnIn.PROP_PKGS, "example.one,example.two"), "save burn-in apps");
+        equal(List.of("sb_burn_in", "sb_burn_in_mode", "sb_burn_in_pkgs"), EVENTS,
+                "burn-in preferences notify immediately and independently");
+        check(Prop.writePack(SAMPLES, List.of(Pack.SECTIONS)), "enable a shared status bar configuration");
+        for (String capsule : List.of("0", "1")) {
+            check(Prop.set(PREFIX + "sb_capsule", capsule), "change custom status bar independently");
+            for (String enabled : List.of("0", "1")) {
+                check(Prop.set(SbBurnIn.PROP_ON, enabled), "set burn-in independently");
+                effective("sb_capsule", capsule);
+                effective("sb_burn_in", enabled);
+                effective("sb_burn_in_mode", SbBurnIn.CUSTOM);
+                effective("sb_burn_in_pkgs", "example.one,example.two");
+            }
+        }
+        check(Prop.setRaw(SbBurnIn.PROP_PKGS, ""), "clear the final selection");
+        equal("", Conf.get(SbBurnIn.PROP_PKGS, ""), "empty list reaches SystemUI");
+        check(!PREFS.contains(Pack.PK + "sb_burn_in_pkgs"), "no package names in the shared group");
     }
 
     private static void importAndEdit() throws Exception {

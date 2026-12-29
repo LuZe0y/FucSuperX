@@ -7,6 +7,17 @@ final class I18nMain {
     private I18nMain() {
     }
 
+    static String singular(String key, String fallback) {
+        return switch (key) {
+            case "已选 %d 个应用" -> "%d app selected";
+            case "%d 项参数" -> "%d setting";
+            case "含 %d 项自定义改动，其余为默认" -> "%d setting changed. All others use their defaults.";
+            case "已忽略 %d 项不兼容参数" -> "Skipped %d incompatible setting.";
+            case "%d 条通知" -> "%d notification";
+            default -> fallback;
+        };
+    }
+
     static void register(Map<String, String> m) {
         // 通用与导航
         m.put("返回", "Back");
@@ -28,7 +39,7 @@ final class I18nMain {
         // 语言切换
         m.put("语言", "Language");
         m.put("跟随系统", "Follow system");
-        m.put("简体中文", "简体中文");
+        m.put("简体中文", "Simplified Chinese");
 
         // 首页
         m.put("功能", "Features");
@@ -45,16 +56,16 @@ final class I18nMain {
         m.put("负一屏背景模糊", "HiBoard Background Blur");
         m.put("包括滑动过渡背景与负一屏背景模糊层", "Includes swipe transition and HiBoard blur layer");
         m.put("状态栏", "Status Bar");
-        m.put("图标样式、读数与玻璃背景", "Icons, readouts & glass backdrop");
+        m.put("图标样式、读数、玻璃背景与防烧屏", "Icons, readouts, glass & burn-in protection");
         m.put("多任务", "Recents");
-        m.put("卡片圆角与清除栏", "Card corners & clear bar");
+        m.put("卡片圆角与清除栏", "Card corners & Clear All bar");
         m.put("任务卡片", "Task Cards");
         m.put("自定义圆角", "Custom Corners");
         m.put("同时调整任务卡片和应用缩略图", "Applies to both task cards and app thumbnails");
         m.put("圆角半径", "Corner Radius");
         m.put("0–%d dp，点按数值恢复 %d dp", "0–%d dp. Tap the value to reset to %d dp.");
         m.put("底部操作", "Bottom Actions");
-        m.put("隐藏清除栏", "Hide Clear Bar");
+        m.put("隐藏清除栏", "Hide Clear All Bar");
         m.put("修改即时生效，仅保存在本机。", "Changes apply immediately and stay on this device.");
         m.put("抄作业", "Presets");
         m.put("分享码导入导出与本地备份", "Share codes & local backups");
@@ -159,24 +170,26 @@ final class I18nMain {
         // 原子岛普通通知上岛
         m.put("普通通知上岛", "Notifications on Island");
         m.put("将普通消息通知以胶囊送上原子岛", "Show regular notifications as Island pills");
-        m.put("生效应用", "Active Apps");
+        m.put("生效应用", "App Scope");
         m.put("选择应用", "Select Apps");
         m.put("未选择应用", "No apps selected");
+        m.put("%d 条通知", "%d notifications");
+        m.put("还有 %d 条", "+%d more");
         m.put("自动收回", "Auto Collapse");
         m.put("超时后自动收起胶囊，关闭则常驻直到通知清除",
-                "Collapse pill after timeout; stays until dismissed when off");
+                "Collapse the pill after the set time. When off, it stays until you dismiss the notification.");
         m.put("停留时长", "Display Duration");
         m.put("通知优先级", "Notification Priority");
-        m.put("高于实况", "Above Live");
-        m.put("与实况同级", "Same as Live");
-        m.put("低于实况", "Below Live");
+        m.put("高于实况", "Above Live Updates");
+        m.put("与实况同级", "Same as Live Updates");
+        m.put("低于实况", "Below Live Updates");
         m.put("最低", "Lowest");
         m.put("普通通知占主胶囊，实况退居副胶囊",
-                "Notifications take primary pill; Live Updates move to secondary");
+                "Notifications use the main pill. Live Updates move to the secondary pill.");
         m.put("与实况同级，按最新到达抢占主胶囊",
-                "Equal to Live Updates; newest arrival takes primary pill");
+                "Notifications and Live Updates have equal priority. The latest uses the main pill.");
         m.put("实况稳居主胶囊，普通通知居副胶囊",
-                "Live Updates stay primary; notifications use secondary");
+                "Live Updates keep the main pill. Notifications use the secondary pill.");
         m.put("低于实况与音乐，不抢占媒体播放",
                 "Below Live Updates and media playback");
         m.put("点击展开大卡", "Expand Card on Tap");
@@ -251,7 +264,9 @@ final class I18nMain {
         m.put("日期单行", "Single-Line Date");
         m.put("日期与星期合并为一行", "Show date and weekday on one line");
         m.put("显示农历", "Show Lunar Date");
-        m.put("在公历日期后附加农历", "Append lunar date after Gregorian date");
+        m.put("在公历日期后附加农历", "Show the lunar month and day after the Gregorian date");
+        m.put("农历%d月%d日", "Lunar %d/%d");
+        m.put("农历闰%d月%d日", "Lunar %d/%d (leap month)");
         m.put("时间字号", "Clock Size");
         m.put("倍数，超宽时自动缩小", "Multiplier; auto-shrinks if too wide");
         m.put("下移距离", "Top Offset");
@@ -269,8 +284,8 @@ final class I18nMain {
 
         m.put("字体", "Font");
         m.put("时间字体", "Clock Font");
-        m.put("跟随锁屏时同步锁屏字体", "Syncs with lock screen font when following lock screen");
-        m.put("跟随锁屏", "Follow Lock");
+        m.put("跟随锁屏时同步锁屏字体", "Choose Lock Screen to match its clock font");
+        m.put("跟随锁屏", "Lock Screen");
         m.put("时钟 常规", "Clock Regular");
         m.put("时钟 粗体", "Clock Bold");
         m.put("时钟 细体", "Clock Light");
@@ -315,33 +330,33 @@ final class I18nMain {
         m.put("在 LSPosed 管理器中启用 FucSuperX", "Enable FucSuperX in LSPosed Manager");
         m.put("2. 勾选作用域", "2. Select Scope");
         m.put("系统界面 com.android.systemui、com.vivo.systemuiplugin、设置 com.android.settings；使用「禁止检查更新」时再勾选系统升级 com.bbk.updater",
-                "Select com.android.systemui, com.vivo.systemuiplugin, com.android.settings; also select com.bbk.updater for Block System Updates");
+                "Select com.android.systemui, com.vivo.systemuiplugin and com.android.settings. To block system updates, also select com.bbk.updater.");
         m.put("3. 软重启生效", "3. Soft Reboot");
         m.put("在 LSPosed 右上角执行软重启（或重启手机）后重新打开本页",
                 "Run Soft Reboot in LSPosed (or reboot device) and reopen this page");
         m.put("已激活仍提示未连接：请确认 LSPosed 支持 libxposed API 101+ 且已重启生效。",
-                "Still inactive? Ensure LSPosed supports libxposed API 101+ and rebooted.");
+                "Still disconnected? Check that LSPosed supports libxposed API 101 or later and restart your phone.");
 
         // 抄作业 / 参数包 / 备份
-        m.put("正在使用参数包", "Preset Pack Active");
+        m.put("正在使用参数包", "Preset Active");
         m.put("本页可分享的功能开关与参数将存入参数包，点击管理",
-                "Shareable switches and settings on this page save to the active pack. Tap to manage.");
+                "Shareable settings on this page are saved to the active preset. Tap to manage it.");
         m.put("分享", "Share");
         m.put("导出参数包", "Export Preset");
         m.put("复制当前全部可分享功能参数的分享码", "Copy a share code for all shareable feature settings");
         m.put("导入参数包", "Import Preset");
-        m.put("自动读取剪贴板，也可手动粘贴", "Reads clipboard automatically or paste manually");
+        m.put("自动读取剪贴板，也可手动粘贴", "Read from the clipboard automatically or paste a code");
         m.put("当前参数包", "Active Preset");
         m.put("未导入", "None");
         m.put("已导入", "Imported");
-        m.put("参数包状态", "Pack Status");
+        m.put("参数包状态", "Preset Status");
         m.put("尚未导入，可导入分享码或加载备份", "Import a share code or load a local backup");
-        m.put("%d 项参数", "%d items");
-        m.put("当前包不含此分组", "Not included in this pack");
-        m.put("清除参数包", "Clear Preset Pack");
-        m.put("移除参数包并关闭以上开关", "Remove pack and turn off switches above");
+        m.put("%d 项参数", "%d settings");
+        m.put("当前包不含此分组", "Not included in this preset");
+        m.put("清除参数包", "Clear Preset");
+        m.put("移除参数包并关闭以上开关", "Remove the preset and turn off the switches above");
         m.put("本地备份", "Local Backups");
-        m.put("备份当前参数", "Backup Current Settings");
+        m.put("备份当前参数", "Back Up Current Settings");
         m.put("保存当前生效参数到本地", "Save active settings locally");
         m.put("未设置", "Not Set");
         m.put("默认参数包", "Default Preset");
@@ -349,10 +364,10 @@ final class I18nMain {
         m.put("已损坏", "Corrupted");
         m.put("开启参数包时，功能页修改仅存入参数包，不影响个人设置。关闭或清除后恢复为默认参数包（若已设置）或个人设置。备份仅存本机。",
                 "While a preset is active, edits save to the preset without changing your personal settings. Disabling or clearing restores the default preset (if set) or your personal settings. Backups are stored locally.");
-        m.put("包含各功能开关、Dock、小组件颜色与应用列表。多任务、中轴微调、语言、诊断、系统更新策略和设置入口保留本机设置；图片文件不会写入分享码或本地参数备份，自选背景使用本机已选图片。",
-                "Includes feature switches, Dock, widget colors and selected app lists. Recents, alignment calibration, language, diagnostics, update policy and the Settings entry remain local. Share codes and local parameter backups do not include image files; custom backgrounds use the image selected on this device.");
+        m.put("包含各功能开关、Dock、小组件颜色与应用列表。多任务、防烧屏、中轴微调、语言、诊断、系统更新策略和设置入口保留本机设置。分享码和本地参数备份不含图片，自选背景使用本机已选图片。",
+                "Presets include feature switches, Dock settings, widget colors and app lists. Recents, burn-in protection and its app list, alignment, language, diagnostics, update policy and the Settings shortcut stay on this device. Share codes and local backups use your local background image without including the file.");
         m.put("自选背景使用本机已选图片；此参数包不含图片，未选图片时使用系统默认。",
-                "Custom backgrounds use the image selected on this device. The pack contains no image; the system background is used when no local image is selected.");
+                "This preset uses the background image selected on this device. If none is selected, it uses the system background.");
         m.put("剪贴板不可用", "Clipboard unavailable");
         m.put("FucSuperX 参数包", "FucSuperX Preset");
         m.put("已复制分享码（全为默认参数）", "Share code copied (all defaults)");
@@ -363,10 +378,10 @@ final class I18nMain {
         m.put("未找到以「%s」开头的分享码", "No share code starting with \"%s\" found");
         m.put("无效的分享码：%s", "Invalid share code: %s");
         m.put("全部为默认参数", "All values are default");
-        m.put("含 %d 项自定义改动，其余为默认", "Contains %d custom changes; rest are default");
-        m.put("已忽略 %d 项不兼容参数", "Ignored %d unrecognized items");
+        m.put("含 %d 项自定义改动，其余为默认", "%d settings changed. All others use their defaults.");
+        m.put("已忽略 %d 项不兼容参数", "Skipped %d incompatible settings.");
         m.put("「导入并使用」会替换当前参数包，「存为备份」仅保存不生效。",
-                "\"Import & Apply\" replaces the active pack. \"Save as Backup\" saves without applying.");
+                "\"Import & Apply\" replaces the active preset. \"Save as Backup\" stores a copy without applying it.");
         m.put("存为备份", "Save as Backup");
         m.put("导入并使用", "Import & Apply");
         m.put("导入的参数包", "Imported Preset");
@@ -405,9 +420,9 @@ final class I18nMain {
         m.put("GitHub 仓库", "GitHub Repository");
         m.put("检查中…", "Checking…");
         m.put("检查更新", "Check for Updates");
-        m.put("检查新版本并镜像下载", "Check latest release & download via mirror");
-        m.put("自动检查更新", "Auto Check Updates");
-        m.put("进入主页时静默检查，每 6 小时最多一次", "Checks silently on home open, at most every 6h");
+        m.put("检查新版本并镜像下载", "Check for a new version and download it from a mirror");
+        m.put("自动检查更新", "Check for Updates Automatically");
+        m.put("进入主页时静默检查，每 6 小时最多一次", "Check silently when you open the home page, at most once every 6 hours.");
         m.put("没有可用的浏览器", "No browser available");
         m.put("返回内容无效", "Invalid response");
         m.put("连接超时", "Connection timed out");

@@ -12,35 +12,41 @@ final class I18nSub {
         put(m, "模块设置", "Module settings");
 
         // 总开关与底部提示
-        put(m, "总开关", "Master");
         put(m, "启用状态栏自定义", "Custom status bar");
         put(m, "自定义顶部图标、读数与玻璃背景", "Customize icons, readouts, and glass background");
+        put(m, "防烧屏", "Burn-in Protection");
+        put(m, "状态栏防烧屏", "Shift status bar pixels");
+        put(m, "独立使用系统的像素位移，关闭后恢复系统默认策略",
+                "Use system pixel shifting even with custom icons off. Turn off to restore system defaults.");
+        put(m, "防烧屏应用", "Apps for Pixel Shifting");
+        put(m, "选择后即时生效。未选应用沿用系统默认的防烧屏策略。",
+                "Changes apply immediately. Unselected apps keep the system default for burn-in protection.");
         put(m, "点按滑块右侧数值可恢复默认。修改即时生效，无需 root。",
                 "Tap the value next to a slider to reset. Changes apply immediately without root.");
 
         // 原生状态栏
         put(m, "原生状态栏", "Native Status Bar");
-        put(m, "双卡信号堆叠", "Stacked Dual-SIM Signal");
+        put(m, "双卡信号堆叠", "Stack dual-SIM signals");
         put(m, "双卡信号上下合并为一个图标，单卡保持原样",
-                "Stack dual-SIM signal bars into one icon; single SIM unchanged");
+                "Stack both SIMs’ signal bars in one icon. Single-SIM icons stay unchanged.");
         put(m, "当前仅在锁屏生效，顶栏由自定义状态栏接管",
-                "Active on lock screen only; top bar uses custom status bar");
+                "Only applies on the lock screen while the custom status bar is on.");
         put(m, "关闭自定义状态栏或锁屏同步后生效",
-                "Turn off custom status bar or lock screen sync to use");
+                "Turn off the custom status bar or lock screen sync to use this feature.");
         put(m, "隐藏网络制式", "Hide network type");
         put(m, "不显示右侧 5G/4G 标，仅保留堆叠信号格",
-                "Hide the 5G/4G badge on the right; keep stacked signal bars only");
+                "Hide the 5G/4G label on the right and keep the stacked signal bars.");
         put(m, "网络制式字体", "Network type font");
         put(m, "网络制式大小", "Network type size");
         put(m, "调节右侧网络制式图标大小，缩放时保持居中平行",
-                "Adjust the network type badge size on the right while staying centered");
+                "Resize the network label on the right while keeping it centered.");
 
         // 图标与样式
         put(m, "图标与样式", "Icons & Style");
         put(m, "实时预览", "Live preview");
         put(m, "状态栏效果预览", "Status bar preview");
         put(m, "双 WLAN", "Dual Wi-Fi");
-        put(m, "5G 快充", "5G · Fast");
+        put(m, "5G 快充", "5G · Fast charge");
         put(m, "飞行模式", "Airplane");
         put(m, "单卡", "Single SIM");
         put(m, "无服务", "No service");
@@ -105,9 +111,9 @@ final class I18nSub {
         put(m, "Wi-Fi 样式", "Wi-Fi style");
         put(m, "主、副 Wi-Fi 共用，开启锁屏同步时一并应用",
                 "Used by both Wi-Fi icons and by the lock screen when sync is enabled");
-        put(m, "圆润 · 类苹果", "Rounded · Apple-like");
-        put(m, "小米风格", "Xiaomi style");
-        put(m, "VIVO 四格", "VIVO · Four bands");
+        put(m, "圆润 · 类苹果", "iOS · Rounded");
+        put(m, "小米风格", "Xiaomi");
+        put(m, "VIVO 四格", "vivo · 4 bars");
         put(m, "槽位图标", "Slot icons");
         put(m, "槽位大小", "Slot size");
         put(m, "上方图标", "Top icon");
@@ -136,10 +142,9 @@ final class I18nSub {
         put(m, "外观与大小", "Appearance & Size");
         put(m, "图标大小", "Icon size");
         put(m, "电量环粗细", "Battery ring thickness");
-        put(m, "倍数", "Multiplier");
         put(m, "信号粗细", "Signal thickness");
         put(m, "按电量着色", "Battery status colors");
-        put(m, "充电绿、省电黄、20% 以下红", "Green charging, yellow power save, red under 20%");
+        put(m, "充电绿、省电黄、20% 以下红", "Green when charging, yellow in power saving mode, red below 20%.");
         put(m, "电量衰减方向", "Battery drain direction");
         put(m, "圆环从顶部起算，顺时针向右、逆时针向左；胶囊与正方形按上、下起点",
                 "Rings start at the top, clockwise to the right or counter-clockwise to the left; capsule and square use the top or bottom start");
@@ -157,12 +162,12 @@ final class I18nSub {
         put(m, "双 WLAN 连接时显示副 Wi-Fi", "Show secondary Wi-Fi when Dual WLAN is active");
         put(m, "应用于锁屏状态栏", "Apply to lock screen");
         put(m, "同步当前图标样式到锁屏", "Sync current icon style to the lock screen");
-        put(m, "锚定中轴", "Center anchor");
-        put(m, "跟随原生图标内容中轴，微调独立叠加", "Follow the native icon content center, with an independent offset");
+        put(m, "锚定中轴", "Align with system icons");
+        put(m, "跟随原生图标内容中轴，微调独立叠加", "Center on the system icons, then apply the vertical offset.");
         put(m, "垂直微调", "Vertical offset");
-        put(m, "dp，正数下移、负数上移", "dp; positive moves down, negative moves up");
-        put(m, "自定义图标与左侧系统图标间距", "Gap between custom icons and left system icons");
-        put(m, "dp，负数拉近，正数拉远", "dp; negative pulls closer, positive moves farther away");
+        put(m, "dp，正数下移、负数上移", "Positive values move down, negative values move up (dp).");
+        put(m, "自定义图标与左侧系统图标间距", "Gap to system icons on the left");
+        put(m, "dp，负数拉近，正数拉远", "Negative values narrow the gap, positive values widen it (dp).");
 
         // 时间与读数
         put(m, "时间与读数", "Time & Readouts");
@@ -171,8 +176,8 @@ final class I18nSub {
         put(m, "网速", "Network speed");
         put(m, "上下行合计", "Combined upload and download");
         put(m, "网速样式", "Speed style");
-        put(m, "使用系统原生网速或自定义单行样式", "Use system native speed or custom single-line style");
-        put(m, "系统原生", "System native");
+        put(m, "使用系统原生网速或自定义单行样式", "Choose the system speed indicator or a custom single line.");
+        put(m, "系统原生", "System");
         put(m, "电池温度", "Battery temperature");
         put(m, "文字大小", "Text size");
 
@@ -188,7 +193,6 @@ final class I18nSub {
         put(m, "深色", "Dark");
         put(m, "浅色", "Light");
         put(m, "底色浓度", "Tint strength");
-        put(m, "整体不透明度", "Overall opacity");
         put(m, "桌面", "Desktop");
         put(m, "Dock 栏", "Dock bar");
         put(m, "调节 Dock 栏的浓度、不透明度与模糊强度，仍由系统绘制", "Adjust Dock tint, opacity, and blur strength; the system still draws it");
@@ -203,20 +207,13 @@ final class I18nSub {
         put(m, "背景不透明度", "Plate opacity");
         put(m, "深色背景文字（原白字）", "Text on dark backgrounds (originally white)");
         put(m, "浅色背景文字（原黑字）", "Text on light backgrounds (originally black)");
-        put(m, "跟随系统", "System default");
         put(m, "输入六位 HEX 色值，例如 #FFAA00；留空则跟随系统。", "Enter a six-digit HEX color, such as #FFAA00, or leave blank to follow the system.");
         put(m, "请输入有效的六位 HEX 色值", "Enter a valid six-digit HEX color");
-        put(m, "保存", "Save");
         put(m, "0.00 完全隐藏背景板，1.00 为原值", "0.00 hides the plate, 1.00 is the system value");
         put(m, "模糊与饱和度", "Blur & Saturation");
-        put(m, "模糊半径", "Blur radius");
-        put(m, "饱和度", "Saturation");
-        put(m, "折射", "Refraction");
         put(m, "强度", "Intensity");
-        put(m, "0 为关闭", "0 disables");
         put(m, "范围", "Range");
         put(m, "距边缘像素", "Pixels from edge");
-        put(m, "边缘高光", "Edge Highlight");
         put(m, "宽度", "Width");
     }
 

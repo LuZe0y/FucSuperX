@@ -66,6 +66,12 @@ public class ModuleEntry extends XposedModule {
         Conf.init(this, processName);
         IslandWhitelist.init();
         if (systemServer) return; // system_server 严格隔离：绝不初始化任何非白名单模块
+        if (SYSUI.equals(processName) || isIslandProcess()) {
+            Conf.subscribe(k -> {
+                if ("ui_lang".equals(k)) I18n.setOverride(Conf.get(I18n.PROP_LANG, I18n.LANG_AUTO));
+            });
+            I18n.setOverride(Conf.get(I18n.PROP_LANG, I18n.LANG_AUTO));
+        }
         IslandNoticeConfig.init();
         if (SystemGlass.wants(processName)) {
             try {

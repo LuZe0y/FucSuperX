@@ -1,4 +1,4 @@
-# FucSuperX 架构说明（v4.4.1）
+# FucSuperX 架构说明（v4.5.0）
 
 包名 `io.github.luze0y.fucsuperx`，LSPosed 模块（libxposed API 102，`minApiVersion=101`），仅适配 OriginOS 7。源码位于 `src/io/github/luze0y/fucsuperx/`（45 个 Java 文件）。
 
@@ -89,7 +89,7 @@ flowchart TB
     - `IslandPage`：原子岛配置页，拆为四大平级卡片（液态玻璃材质、胶囊布局、普通通知上岛、实况通知白名单）及页底排障卡片；
     - `IslandAppPickerPage`：原子岛选应用子页公共基类，封装搜索栏、异步扫描、128 项图标缓存与生命周期管理；`IslandWhitelistPage`（实况通知白名单）与 `IslandNoticeAppsPage`（普通通知上岛应用）均继承自此类；
     - `StatusBarPage` 提供状态栏样式和原生双卡堆叠设置，预览与 SystemUI 共用绘制代码。
-  - `I18n` / `I18nMain` / `I18nSub` + `res/values(-en)/strings.xml`：简体中文 / English 运行时切换（`persist.land.ui_lang`），并同步更新设置首页入口摘要。
+  - `I18n` / `I18nMain` / `I18nSub` + `res/values(-en)/strings.xml` 默认跟随系统语言，中文环境显示简体中文，其他环境显示英文。设置首页入口摘要、原子岛通知计数、农历和导入参数包的默认名称均跟随模块语言（`persist.land.ui_lang`）显示。
 
 ## 3. 原子岛子系统
 
@@ -153,6 +153,7 @@ flowchart TB
 - `SbSignalStack` 在每个状态栏容器中识别可见槽。经典模式合并两个不同订阅的 `mobile` 视图。精简模式保留 `vivo_stacked_mobile`，只在双实体卡时按需修改独立的 `vivo_simple_network_type`。切换或停用时还原图标。见[官方实现与验证范围](OriginOS-17.0.10-signal.md)。
 
 - **状态栏液态玻璃胶囊（`SbCapsule` / `SbGlyph` / `SbReadouts`）**：
+  - `SbBurnIn` 独立于图标自定义开关，按本机配置扩展当前 `PhoneStatusBarView` 实例的位移应用名单。自绘内容继承 `status_bar_contents` 的平移，玻璃背景单独同步。原子岛安全边界按系统轨迹最靠近岛的位置计算。见[亮屏状态栏防烧屏位移](OriginOS-17.0.10-burn-in.md)。
   - 挂载于 `PhoneStatusBarView`（及可选 `VivoKeyguardStatusBarView` 锁屏同步），将 `mobile` / `wifi` / `airplane`、新版精简模式的四个网络槽及按需接管的 `network_speed` 加入 `StatusIconContainer` 忽略槽位并隐藏原生电池（可选拦截 `Clock` 将时间移入右侧）。恢复时仅移除模块加入的槽位。
   - 自绘电量信号圆环（`SbGlyph`：圆环/三层环/双侧点/自定义）、网速与电池温度读数（`SbReadouts`）及独立液态玻璃背景；网速支持在自定义单行与系统原生双行样式间热切换。图标大小 10–35 dp，自定义样式支持电量衰减方向、槽位大小（50%–125%）、胶囊上沿槽与 R 角圆润度（0%–200%）；可选将 VPN 状态合并到主 Wi-Fi 或移动数据制式图标（无可用槽位时保留原生 VPN 图标）。
   - 当原子岛展开造成空间挤压时，按优先级渐进隐藏次要图标 → 温度 → 网速 → 右侧时间（单窄胶囊下保留网速 + 温度），确保电池圆环不缩水且不越界。

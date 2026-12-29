@@ -66,6 +66,21 @@ final class NcHeader {
     private final NcTextGlass textGlass;
     private final Map<View, Integer> availW = new WeakHashMap<>();        // header -> 时间可用宽度
     record DateText(CharSequence original, String rendered) {
+        static String lunar(int month, int day, boolean leap) {
+            if (I18n.lang() == I18n.EN) {
+                return leap ? I18n.f("农历闰%d月%d日", month, day) : I18n.f("农历%d月%d日", month, day);
+            }
+            String[] months = {"正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"};
+            String digits = "一二三四五六七八九";
+            String date = switch (day) {
+                case 10 -> "初十";
+                case 20 -> "二十";
+                case 30 -> "三十";
+                default -> (day < 10 ? "初" : day < 20 ? "十" : "廿") + digits.charAt(day % 10 - 1);
+            };
+            return "农历" + (leap ? "闰" : "") + months[month - 1] + "月" + date;
+        }
+
         static DateText render(DateText previous, CharSequence current, boolean single, String lunar) {
             CharSequence original = previous != null && previous.rendered.contentEquals(current)
                     ? previous.original : current;
@@ -108,7 +123,7 @@ final class NcHeader {
     void install(ClassLoader cl) throws Throwable {
         load();
         Conf.subscribe(k -> {
-            if (k != null && k.startsWith("nc_")) {
+            if (k != null && (k.startsWith("nc_") || ("ui_lang".equals(k) && lunarDate))) {
                 main.post(() -> {
                     boolean materialOnly = k.startsWith("nc_text_glass_");
                     if (materialOnly) textGlass.load();
@@ -596,17 +611,8 @@ final class NcHeader {
 
     private static String lunarToday() {
         ChineseCalendar lunar = new ChineseCalendar();
-        String[] months = {"正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊"};
-        String digits = "一二三四五六七八九";
-        int day = lunar.get(Calendar.DAY_OF_MONTH);
-        String date = switch (day) {
-            case 10 -> "初十";
-            case 20 -> "二十";
-            case 30 -> "三十";
-            default -> (day < 10 ? "初" : day < 20 ? "十" : "廿") + digits.charAt(day % 10 - 1);
-        };
-        return "农历" + (lunar.get(Calendar.IS_LEAP_MONTH) == 1 ? "闰" : "")
-                + months[lunar.get(Calendar.MONTH)] + "月" + date;
+        return DateText.lunar(lunar.get(Calendar.MONTH) + 1, lunar.get(Calendar.DAY_OF_MONTH),
+                lunar.get(Calendar.IS_LEAP_MONTH) == 1);
     }
 
     /** tf 为 null 时恢复系统字体；系统自己改过字体（与上次写入不同）时以系统新值为准。 */

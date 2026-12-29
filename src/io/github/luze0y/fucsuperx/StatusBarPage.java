@@ -1,5 +1,6 @@
 package io.github.luze0y.fucsuperx;
 
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -35,6 +36,7 @@ final class StatusBarPage extends LinearLayout {
     private final int titleColor, secondaryColor, accent, surface;
     private final TextView signalStackSummary, typeFontValue;
     private final Card signalStackControls, signalTypeControls;
+    private final Card burnInControls, burnInPicker;
     private final LinearLayout controls;
     private Card customControls, signalControls, centerControls, speedStyleControls, readoutSize, glassControls;
     private Card ringControls, drainControls, iosControls, dualWifiControls, extraReadouts, iosClockControls;
@@ -67,6 +69,20 @@ final class StatusBarPage extends LinearLayout {
         ui.heading(this, I18n.t("总开关"), hasPack);
         Card master = ui.card(this);
         master.toggle(I18n.t("启用状态栏自定义"), I18n.t("自定义顶部图标、读数与玻璃背景"), KEY_PREFIX, "1");
+
+        ui.heading(this, I18n.t("防烧屏"), true);
+        Card burnIn = ui.card(this);
+        burnIn.toggle(I18n.t("状态栏防烧屏"), I18n.t("独立使用系统的像素位移，关闭后恢复系统默认策略"),
+                SbBurnIn.PROP_ON, "1");
+        burnInControls = burnIn.group();
+        burnInControls.segmented(I18n.t("生效应用"), null, SbBurnIn.PROP_MODE, SbBurnIn.ALL,
+                new String[]{SbBurnIn.ALL, SbBurnIn.CUSTOM}, new String[]{I18n.t("全部应用"), I18n.t("指定应用")});
+        burnInPicker = burnInControls.group();
+        int count = IslandAppPickerPage.parsePackages(Prop.get(SbBurnIn.PROP_PKGS, ""), null).size();
+        burnInPicker.linkSummary(I18n.t("选择应用"),
+                count == 0 ? I18n.t("未选择应用") : I18n.f("已选 %d 个应用", count),
+                () -> ui.startActivity(new Intent(ui, SettingsActivity.class)
+                        .putExtra(SettingsActivity.EXTRA_PAGE, SettingsActivity.PAGE_SB_BURN_IN)));
 
         ui.heading(this, I18n.t("原生状态栏"), true);
         Card nativeCard = ui.card(this);
@@ -326,6 +342,9 @@ final class StatusBarPage extends LinearLayout {
     }
 
     void refresh() {
+        burnInControls.setVisibility(ui.flag(SbBurnIn.PROP_ON, "1") ? VISIBLE : GONE);
+        burnInPicker.setVisibility(SbBurnIn.CUSTOM.equals(Prop.get(SbBurnIn.PROP_MODE, SbBurnIn.ALL).trim())
+                ? VISIBLE : GONE);
         boolean enabled = flag("", true);
         boolean keyguard = flag("_keyguard", false);
         signalStackSummary.setText(!enabled
@@ -617,7 +636,7 @@ final class StatusBarPage extends LinearLayout {
                 }
                 TextView label = ui.text(names[i], labelSp, titleColor, false);
                 label.setGravity(Gravity.CENTER);
-                label.setSingleLine(true);
+                label.setMaxLines(zh ? 1 : 2);
                 label.setEllipsize(TextUtils.TruncateAt.END);
                 label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
                 LayoutParams labelLp = new LayoutParams(-1, -2);

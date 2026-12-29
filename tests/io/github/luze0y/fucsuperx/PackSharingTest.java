@@ -129,7 +129,8 @@ public final class PackSharingTest {
         equal(0, all.skipped, "complete export has no incompatible values");
         equal(Pack.MAGIC, Pack.encode(defaults.values), "all defaults keep the compact legacy code");
         for (String key : new String[]{"recents_hide_clear", "recents_corner", "recents_corner_radius",
-                "sb_capsule_center", "sb_capsule_offset", "ui_lang", "island_glass_debug",
+                "sb_capsule_center", "sb_capsule_offset", "sb_burn_in", "sb_burn_in_mode", "sb_burn_in_pkgs",
+                "ui_lang", "island_glass_debug",
                 "settings_entry", "updater_no_autocheck", "nc_background_image"}) {
             equal(null, Pack.section(key), "documented local setting stays local: " + key);
         }

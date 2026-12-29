@@ -46,7 +46,6 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -1436,9 +1435,8 @@ final class IslandNoticeRenderer {
         hlp.bottomMargin = Math.round(8f * density);
         root.addView(header, hlp);
 
-        boolean zh = "zh".equalsIgnoreCase(Locale.getDefault().getLanguage());
         TextView tvHeader = new TextView(ctx);
-        tvHeader.setText(zh ? (payload.count + " 条通知") : (payload.count + " notifications"));
+        tvHeader.setText(I18n.f("%d 条通知", payload.count));
         tvHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         tvHeader.setTextColor(Color.argb(195, 255, 255, 255));
         tvHeader.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
@@ -1449,7 +1447,7 @@ final class IslandNoticeRenderer {
         int hiddenMore = payload.count - payload.items.size();
         if (hiddenMore > 0) {
             TextView tvMore = new TextView(ctx);
-            tvMore.setText(zh ? ("还有 " + hiddenMore + " 条") : ("+" + hiddenMore + " more"));
+            tvMore.setText(I18n.f("还有 %d 条", hiddenMore));
             tvMore.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             tvMore.setTextColor(Color.argb(175, 255, 255, 255));
             tvMore.setSingleLine(true);
@@ -1896,7 +1894,7 @@ final class IslandNoticeRenderer {
     private static String formatTime(long whenMs) {
         if (whenMs <= 0L) return "";
         try {
-            return new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(whenMs));
+            return new SimpleDateFormat("HH:mm", I18n.locale()).format(new Date(whenMs));
         } catch (Throwable ignored) {
             return "";
         }

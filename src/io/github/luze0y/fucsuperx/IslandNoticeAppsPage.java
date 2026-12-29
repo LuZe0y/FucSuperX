@@ -15,16 +15,20 @@ import io.github.luze0y.fucsuperx.SettingsActivity.Card;
 import io.github.luze0y.fucsuperx.SettingsActivity.Prop;
 
 /**
- * 「普通通知上岛」指定应用选择子页。
- * 后台扫描已安装应用，过滤系统底层组件与忽略包名，已勾选应用置顶展示，支持实时搜索与即时写入配置。
+ * 「普通通知上岛」和「防烧屏」共用的指定应用选择子页。
+ * 后台扫描已安装应用，已勾选应用置顶展示，支持实时搜索与即时写入配置。
  */
 final class IslandNoticeAppsPage extends IslandAppPickerPage {
     private final List<AppItem> allApps = new ArrayList<>();
+    private final boolean burnIn;
 
     IslandNoticeAppsPage(SettingsActivity ui, int cCard, int cTitle, int cSummary,
-                         int cDivider, int cAccent, int cTrackOff, String initialQuery) {
+                         int cDivider, int cAccent, int cTrackOff, String initialQuery, boolean burnIn) {
         super(ui, cCard, cTitle, cSummary, cDivider, cAccent, cTrackOff, initialQuery,
-                true, "fsx-noti", parsePackages(Prop.get(IslandNoticeConfig.PROP_PKGS, "")));
+                true, burnIn ? "fsx-burn-in" : "fsx-noti",
+                burnIn ? IslandAppPickerPage.parsePackages(Prop.get(SbBurnIn.PROP_PKGS, ""), null)
+                        : parsePackages(Prop.get(IslandNoticeConfig.PROP_PKGS, "")));
+        this.burnIn = burnIn;
         startLoading();
     }
 
@@ -50,7 +54,7 @@ final class IslandNoticeAppsPage extends IslandAppPickerPage {
                 if (destroyed || Thread.currentThread().isInterrupted()) return Collections.emptyList();
                 String pkg = ai == null ? null : ai.packageName;
                 if (pkg == null || pkg.isEmpty()) continue;
-                if (IslandNoticeConfig.isIgnoredSystemPkg(pkg)) continue;
+                if (!burnIn && IslandNoticeConfig.isIgnoredSystemPkg(pkg)) continue;
 
                 boolean hasLauncher = launcherPkgs.contains(pkg);
                 if (isSystemApp(ai) && !hasLauncher && !selectedSnapshot.contains(pkg)) {
@@ -103,7 +107,9 @@ final class IslandNoticeAppsPage extends IslandAppPickerPage {
     }
 
     private void addFooter() {
-        ui.footer(listContainer, I18n.t("勾选后即时生效；仅在「指定应用」模式下生效，自动排除常驻与实况通知。"));
+        ui.footer(listContainer, burnIn
+                ? I18n.t("选择后即时生效。未选应用沿用系统默认的防烧屏策略。")
+                : I18n.t("勾选后即时生效；仅在「指定应用」模式下生效，自动排除常驻与实况通知。"));
     }
 
     private View buildAppRow(AppItem item, int gen) {
@@ -113,7 +119,8 @@ final class IslandNoticeAppsPage extends IslandAppPickerPage {
         LayoutParams swLp = new LayoutParams(-2, -2);
         swLp.setMarginStart(dp(12));
         row.addView(sw, swLp);
-        row.setOnClickListener(v -> togglePackage(IslandNoticeConfig.PROP_PKGS, item.pkg, sw));
+        String key = burnIn ? SbBurnIn.PROP_PKGS : IslandNoticeConfig.PROP_PKGS;
+        row.setOnClickListener(v -> togglePackage(key, item.pkg, sw));
         return row;
     }
 

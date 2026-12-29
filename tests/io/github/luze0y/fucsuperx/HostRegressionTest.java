@@ -3,17 +3,23 @@ package io.github.luze0y.fucsuperx;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Host-only tests; no Android runtime or connected device is used. */
 public final class HostRegressionTest {
     private static int checks;
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws ReflectiveOperationException {
         radiusSettings();
         alignment();
+        burnIn();
+        translations();
         notificationDate();
         wifiStyles();
         restartResults();
@@ -21,6 +27,168 @@ public final class HostRegressionTest {
         targetRules();
         versioning();
         System.out.println("PASS: " + checks + " host regression assertions");
+    }
+
+    private static void translations() {
+        String previous = I18n.getOverride();
+        Locale system = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.SIMPLIFIED_CHINESE);
+            I18n.setOverride(I18n.LANG_EN);
+            Map<String, String> english = new HashMap<>();
+            I18nMain.register(english);
+            I18nSub.register(english);
+            Pattern placeholders = Pattern.compile("%[ds]");
+            Pattern han = Pattern.compile("\\p{IsHan}");
+            english.forEach((key, value) -> {
+                check(!value.isBlank() && value.equals(I18n.t(key)), "English lookup: " + key);
+                check(key.equals("陈破孩") || !han.matcher(value).find(), "untranslated label: " + key);
+                var arguments = placeholders.matcher(key).results().map(m -> m.group()).toList();
+                check(arguments.equals(placeholders.matcher(value).results().map(m -> m.group()).toList()),
+                        "translation placeholders: " + key);
+                if (!arguments.isEmpty()) {
+                    Object[] sample = arguments.stream().map(a -> a.equals("%d") ? 2 : "sample").toArray();
+                    check(String.format(Locale.ENGLISH, value, sample).equals(I18n.f(key, sample)),
+                            "English formatting: " + key);
+                }
+            });
+            for (String group : Pack.NAMES) check(english.containsKey(group), "preset group: " + group);
+            check(I18n.t("状态栏防烧屏").equals("Shift status bar pixels"), "burn-in switch");
+            check(I18n.f("已选 %d 个应用", 1).equals("1 app selected"), "single selected app");
+            check(I18n.f("已选 %d 个应用", 2).equals("2 apps selected"), "multiple selected apps");
+            check(I18n.f("%d 项参数", 1).equals("1 setting"), "single preset setting");
+            check(I18n.f("含 %d 项自定义改动，其余为默认", 1).startsWith("1 setting changed"), "one change");
+            check(I18n.f("已忽略 %d 项不兼容参数", 1).equals("Skipped 1 incompatible setting."), "one skipped");
+            check(I18n.f("%d 条通知", 1).equals("1 notification"), "single notification");
+            check(I18n.f("%d 条通知", 3).equals("3 notifications"), "notification group");
+            check(I18n.f("还有 %d 条", 2).equals("+2 more"), "hidden notifications");
+            check(NcHeader.DateText.lunar(8, 15, false).equals("Lunar 8/15"), "lunar month and day");
+            check(NcHeader.DateText.lunar(6, 1, true).equals("Lunar 6/1 (leap month)"), "leap month");
+            I18n.setOverride(I18n.LANG_AUTO);
+            check(I18n.f("已选 %d 个应用", 1).equals("已选 1 个应用"), "automatic Chinese");
+            check(NcHeader.DateText.lunar(6, 1, true).equals("农历闰六月初一"), "Chinese leap month");
+            Locale.setDefault(Locale.ENGLISH);
+            check(I18n.t("导入的参数包").equals("Imported Preset"), "automatic English");
+            I18n.setOverride(I18n.LANG_ZH);
+            check(I18n.f("%d 条通知", 2).equals("2 条通知"), "manual Chinese");
+            check(NcHeader.DateText.lunar(12, 30, false).equals("农历腊月三十"), "Chinese lunar date");
+        } finally {
+            Locale.setDefault(system);
+            I18n.setOverride(previous);
+        }
+    }
+
+    /** Simulate the two list checks made by OriginOS PhoneStatusBarView. */
+    private static final class StatusBar {
+        final List<String> mAvailablePackages = List.of("native.app");
+        final Object mSbContents = new Object();
+        // Physical pixel offsets from the PD2425 SystemUI 17.0.10.21 constructor.
+        final int[][] updateLocation = {
+                {0, 1}, {-1, 1}, {-1, 2}, {-2, 2}, {-2, 3}, {-3, 3},
+                {-2, 3}, {-2, 4}, {-1, 4}, {-1, 5}, {0, 5}, {0, 6},
+                {0, 5}, {1, 5}, {1, 4}, {2, 4}, {2, 3}, {3, 3},
+                {2, 3}, {2, 2}, {1, 2}, {1, 1}, {0, 1}, {0, 0}
+        };
+        String mTopPackage = "";
+        int mLocationNum;
+        int x, y;
+
+        void foreground(String pkg) {
+            mTopPackage = pkg;
+            if (!mAvailablePackages.contains(pkg)) x = y = mLocationNum = 0;
+        }
+
+        void onTimeTick() {
+            if (mAvailablePackages.contains(mTopPackage)) {
+                int[] point = updateLocation[mLocationNum++ % updateLocation.length];
+                x = point[0];
+                y = point[1];
+            } else x = y = mLocationNum = 0;
+        }
+    }
+
+    private static void burnIn() throws ReflectiveOperationException {
+        StatusBar bar = new StatusBar();
+        List<String> stock = bar.mAvailablePackages;
+        try {
+            new SbBurnIn(bar, new Object());
+            throw new AssertionError("unexpected contents must not be accepted");
+        } catch (IllegalArgumentException expected) {
+            check(bar.mAvailablePackages == stock, "unknown content layout keeps the system list");
+        }
+        SbBurnIn movement = new SbBurnIn(bar, bar.mSbContents);
+        movement.configure(true, SbBurnIn.ALL, "", 0, 0);
+        bar.onTimeTick();
+        equal(0, bar.mLocationNum, "empty foreground keeps the native reset");
+        bar.foreground("other.app");
+        bar.onTimeTick();
+        equal(1, bar.y, "an ordinary app starts on the first system step");
+        bar.foreground("another.app");
+        check(!bar.mAvailablePackages.contains("other.app"), "previous app was not retained");
+        movement.configure(true, SbBurnIn.ALL, "", bar.x, bar.y);
+        bar.onTimeTick();
+        equal(-1, bar.x, "app switch and refresh keep native phase");
+        bar.foreground("native.app");
+        bar.onTimeTick();
+        equal(2, bar.y, "native package gets exactly one step");
+        check(!movement.configure(false, SbBurnIn.ALL, "", bar.x, bar.y), "stock app keeps native translation");
+        check(stock == bar.mAvailablePackages, "restore original package list");
+        equal(0, movement.islandAdjustment(bar.x, false), "do not reserve extra width while disabled");
+        equal(3, bar.mLocationNum, "stock app keeps native counter");
+        bar.foreground("other.app");
+        equal(0, bar.mLocationNum, "ordinary app is excluded after disabling");
+        movement.configure(true, SbBurnIn.ALL, "", 0, 0);
+        for (int i = 0; i <= 2 * bar.updateLocation.length; i++) {
+            int x = bar.x, y = bar.y;
+            bar.foreground(i % 2 == 0 ? "other.app" : "another.app");
+            bar.onTimeTick();
+            equal(i + 1, bar.mLocationNum, "one system step per tick across apps");
+            equal(1, Math.abs(x - bar.x) + Math.abs(y - bar.y), "one pixel per tick");
+            equal(-3, bar.x + movement.islandAdjustment(bar.x, false), "stable island budget LTR");
+            equal(3, bar.x + movement.islandAdjustment(bar.x, true), "stable island budget RTL");
+            equal(20 + bar.y, SbAlignment.targetCenter(false, 20 + bar.y, bar.y, 40, 40, 0, 0),
+                    "a full-height capsule follows the content once");
+        }
+        check(movement.configure(false, SbBurnIn.ALL, "", bar.x, bar.y), "reset the extended movement after wraparound");
+        equal(0, bar.mLocationNum, "reset the extended counter");
+        movement.configure(true, SbBurnIn.CUSTOM, "other.app, app.selected ,other.app", 0, 0);
+        bar.foreground("other.app.lite");
+        bar.onTimeTick();
+        equal(0, bar.mLocationNum, "package prefixes do not match");
+        bar.foreground("app.selected");
+        bar.onTimeTick();
+        equal(1, bar.mLocationNum, "selected app gets native movement");
+        check(!movement.configure(true, SbBurnIn.CUSTOM, "app.selected", bar.x, bar.y),
+                "editing unrelated entries preserves the current position");
+        equal(1, bar.mLocationNum, "package edit does not advance the path");
+        check(movement.configure(true, SbBurnIn.CUSTOM, "other.app", bar.x, bar.y),
+                "removing the current package resets movement immediately");
+        equal(0, bar.mLocationNum, "removal clears phase");
+        bar.onTimeTick();
+        equal(0, bar.mLocationNum, "removed app is excluded from next tick");
+        movement.configure(true, SbBurnIn.ALL, "other.app", 0, 0);
+        bar.onTimeTick();
+        check(movement.configure(true, SbBurnIn.CUSTOM, "", bar.x, bar.y),
+                "switching to empty custom scope clears an added app");
+        check(bar.mAvailablePackages == stock, "empty list restores original system scope");
+        bar.foreground("native.app");
+        bar.onTimeTick();
+        movement.configure(true, SbBurnIn.CUSTOM, "other.app", bar.x, bar.y);
+        bar.onTimeTick();
+        equal(2, bar.mLocationNum, "original packages always keep their protection");
+        bar.foreground("excluded.app");
+        movement.configure(true, SbBurnIn.ALL, "", 0, 0);
+        bar.onTimeTick();
+        check(!movement.configure(false, SbBurnIn.ALL, "", 20, 30), "do not erase another translation");
+        check(!movement.configure(false, SbBurnIn.ALL, "", 0, 1), "detaching twice has no effect");
+        movement.configure(true, SbBurnIn.ALL, "", 0, 0);
+        var packages = StatusBar.class.getDeclaredField("mAvailablePackages");
+        packages.setAccessible(true);
+        List<String> replacement = List.of("replacement.app");
+        packages.set(bar, replacement);
+        movement.configure(true, SbBurnIn.ALL, "", 0, 0);
+        movement.configure(false, SbBurnIn.ALL, "", 0, 0);
+        check(bar.mAvailablePackages == replacement, "leave a replacement list installed by another owner");
     }
 
     private static void notificationDate() {

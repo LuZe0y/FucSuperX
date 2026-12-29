@@ -51,8 +51,8 @@ public class SettingsActivity extends Activity {
 
     static final String EXTRA_PAGE = "page", PAGE_ISLAND = "island", PAGE_ISLAND_WL = "island_wl",
             PAGE_ISLAND_NOTI = "island_noti", PAGE_SYSGLASS = "sysglass", PAGE_NC = "nc", PAGE_SB = "sb",
-            PAGE_RECENTS = "recents", PAGE_COPY = "copy";
-    private boolean dark, island, islandWl, islandNoti, sysglass, nc, sb, recents, copy;
+            PAGE_SB_BURN_IN = "sb_burn_in", PAGE_RECENTS = "recents", PAGE_COPY = "copy";
+    private boolean dark, island, islandWl, islandNoti, sysglass, nc, sb, sbBurnIn, recents, copy;
     private int cBg, cCard, cTitle, cSummary, cHeading, cDivider, cAccent, cDanger, cTrackOff, cRingOff, cPress, cChevron, cCircle, cIcon;
 
     private final android.os.Handler mainHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -67,11 +67,11 @@ public class SettingsActivity extends Activity {
     private StatusBarPage statusBarPage;
     private IslandPage islandPage;
     private IslandWhitelistPage islandWhitelistPage;
-    private IslandNoticeAppsPage islandNoticeAppsPage;
+    private IslandNoticeAppsPage appsPage;
     private boolean islandFineExpanded;
     private String wlQuery = "";
     private boolean wlOtherExpanded;
-    private String notiQuery = "";
+    private String appsQuery = "";
     private boolean importingBackground;
 
     private void palette() {
@@ -102,7 +102,7 @@ public class SettingsActivity extends Activity {
     }
 
     private boolean isMainPage() {
-        return !island && !islandWl && !islandNoti && !sysglass && !nc && !sb && !recents && !copy;
+        return !island && !islandWl && !islandNoti && !sysglass && !nc && !sb && !sbBurnIn && !recents && !copy;
     }
 
     @Override
@@ -117,6 +117,7 @@ public class SettingsActivity extends Activity {
         sysglass = PAGE_SYSGLASS.equals(page);
         nc = PAGE_NC.equals(page);
         sb = PAGE_SB.equals(page);
+        sbBurnIn = PAGE_SB_BURN_IN.equals(page);
         recents = PAGE_RECENTS.equals(page);
         copy = PAGE_COPY.equals(page);
         Window w = getWindow();
@@ -237,7 +238,7 @@ public class SettingsActivity extends Activity {
             if (islandWl && islandWhitelistPage != null && prevDark == dark && prevLang == I18n.lang()) {
                 return;
             }
-            if (islandNoti && islandNoticeAppsPage != null && prevDark == dark && prevLang == I18n.lang()) {
+            if (appsPage != null && prevDark == dark && prevLang == I18n.lang()) {
                 return;
             }
             rebuild();
@@ -279,9 +280,9 @@ public class SettingsActivity extends Activity {
             islandWhitelistPage.destroy();
             islandWhitelistPage = null;
         }
-        if (islandNoticeAppsPage != null) {
-            islandNoticeAppsPage.destroy();
-            islandNoticeAppsPage = null;
+        if (appsPage != null) {
+            appsPage.destroy();
+            appsPage = null;
         }
         for (int i = openDialogs.size() - 1; i >= 0; i--) openDialogs.get(i).destroyImmediate();
         openDialogs.clear();
@@ -307,10 +308,10 @@ public class SettingsActivity extends Activity {
             islandWhitelistPage.destroy();
             islandWhitelistPage = null;
         }
-        if (islandNoticeAppsPage != null) {
-            notiQuery = islandNoticeAppsPage.currentQuery();
-            islandNoticeAppsPage.destroy();
-            islandNoticeAppsPage = null;
+        if (appsPage != null) {
+            appsQuery = appsPage.currentQuery();
+            appsPage.destroy();
+            appsPage = null;
         }
         frame = new FrameLayout(this);
         scroll = new ScrollView(this);
@@ -340,7 +341,7 @@ public class SettingsActivity extends Activity {
         if (!Prop.remote()) buildInactive();
         else if (island) buildIsland();
         else if (islandWl) buildIslandWl();
-        else if (islandNoti) buildIslandNoti();
+        else if (islandNoti || sbBurnIn) buildAppsPage();
         else if (sysglass) buildSysGlass();
         else if (nc) buildNc();
         else if (sb) buildSb();
@@ -359,7 +360,7 @@ public class SettingsActivity extends Activity {
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_SYSGLASS)));
         c.link(I18n.t("通知中心"), I18n.t("背景、大号时钟、文字玻璃与横屏"), () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_NC)));
-        c.link(I18n.t("状态栏"), I18n.t("图标样式、读数与玻璃背景"), () ->
+        c.link(I18n.t("状态栏"), I18n.t("图标样式、读数、玻璃背景与防烧屏"), () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_SB)));
         c.link(I18n.t("多任务"), I18n.t("卡片圆角与清除栏"), () ->
                 startActivity(new Intent(this, SettingsActivity.class).putExtra(EXTRA_PAGE, PAGE_RECENTS)));
@@ -472,10 +473,10 @@ public class SettingsActivity extends Activity {
         root.addView(islandWhitelistPage, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    private void buildIslandNoti() {
-        islandNoticeAppsPage = new IslandNoticeAppsPage(this, cCard, cTitle, cSummary, cDivider, cAccent, cTrackOff,
-                notiQuery);
-        root.addView(islandNoticeAppsPage, new LinearLayout.LayoutParams(-1, -2));
+    private void buildAppsPage() {
+        appsPage = new IslandNoticeAppsPage(this, cCard, cTitle, cSummary, cDivider, cAccent, cTrackOff,
+                appsQuery, sbBurnIn);
+        root.addView(appsPage, new LinearLayout.LayoutParams(-1, -2));
     }
 
     /** 系统液态玻璃与面板深色染色。 */
@@ -899,7 +900,20 @@ public class SettingsActivity extends Activity {
     }
 
     // ---------------- 抄作业：参数包导出 / 导入 / 备份 ----------------
-    private static final String K_PACK_NAME = "pack_name"; // 当前参数包名称（模块界面本地）
+    private static final String K_PACK_NAME = "pack_name"; // 旧版也会将翻译后的默认名写入此键
+    private static final String K_PACK_NAMED = "pack_named";
+
+    private String currentPackName() {
+        android.content.SharedPreferences prefs = ui();
+        String name = prefs.getString(K_PACK_NAME, "");
+        if (prefs.contains(K_PACK_NAMED)) {
+            return prefs.getBoolean(K_PACK_NAMED, false) ? name : I18n.t("导入的参数包");
+        }
+        // 兼容旧版自动名称。同名本地备份优先保留用户输入的原文。
+        if (("导入的参数包".equals(name) || "Imported Preset".equals(name))
+                && backups().stream().noneMatch(b -> name.equals(b.name))) return I18n.t("导入的参数包");
+        return name;
+    }
 
     /** 该功能正在使用参数包时在页首提示；返回是否显示了提示（决定下一个分组标题的上边距）。 */
     private boolean copyBanner(String sec) {
@@ -931,7 +945,7 @@ public class SettingsActivity extends Activity {
         c = card();
         int[] cnt = packCounts();
         boolean loaded = java.util.Arrays.stream(cnt).sum() > 0;
-        String name = ui().getString(K_PACK_NAME, "");
+        String name = loaded ? currentPackName() : "";
         TextView st = valueText();
         st.setText(!loaded ? I18n.t("未导入") : name.isEmpty() ? I18n.t("已导入") : name);
         c.row(I18n.t("参数包状态"), loaded ? packSummary(cnt) : I18n.t("尚未导入，可导入分享码或加载备份"), st, null);
@@ -963,7 +977,7 @@ public class SettingsActivity extends Activity {
                     withChevron(tag), v -> backupMenu(b));
         }
         footer(I18n.t("开启参数包时，功能页修改仅存入参数包，不影响个人设置。关闭或清除后恢复为默认参数包（若已设置）或个人设置。备份仅存本机。"));
-        footer(I18n.t("包含各功能开关、Dock、小组件颜色与应用列表。多任务、中轴微调、语言、诊断、系统更新策略和设置入口保留本机设置；图片文件不会写入分享码或本地参数备份，自选背景使用本机已选图片。"));
+        footer(I18n.t("包含各功能开关、Dock、小组件颜色与应用列表。多任务、防烧屏、中轴微调、语言、诊断、系统更新策略和设置入口保留本机设置。分享码和本地参数备份不含图片，自选背景使用本机已选图片。"));
     }
 
     private int[] packCounts() {
@@ -1061,7 +1075,7 @@ public class SettingsActivity extends Activity {
                 .setMessage(msg)
                 .setNegativeButton(I18n.t("取消"), null)
                 .setNeutralButton(I18n.t("存为备份"), (d, w) -> askName(I18n.t("存为备份"), "", n -> saveBackup(n, p.values)))
-                .setPositiveButton(I18n.t("导入并使用"), (d, w) -> usePack(p, I18n.t("导入的参数包")))
+                .setPositiveButton(I18n.t("导入并使用"), (d, w) -> usePack(p, null))
                 .show();
     }
 
@@ -1072,8 +1086,8 @@ public class SettingsActivity extends Activity {
             return;
         }
         ensurePackScope("island");
-        ui().edit().putString(K_PACK_NAME, name).apply();
-        toast(I18n.f("已启用「%s」", name));
+        ui().edit().putString(K_PACK_NAME, name).putBoolean(K_PACK_NAMED, name != null).apply();
+        toast(I18n.f("已启用「%s」", currentPackName()));
         rebuild();
     }
 
@@ -1114,7 +1128,7 @@ public class SettingsActivity extends Activity {
                         toast(I18n.t(WRITE_FAIL));
                     } else {
                         ensurePackScope("island");
-                        ui().edit().remove(K_PACK_NAME).apply();
+                        ui().edit().remove(K_PACK_NAME).remove(K_PACK_NAMED).apply();
                         toast(I18n.t("已清除参数包"));
                     }
                     rebuild();
@@ -1378,6 +1392,7 @@ public class SettingsActivity extends Activity {
                 : sysglass ? I18n.t("系统液态玻璃")
                 : nc ? I18n.t("通知中心")
                 : sb ? I18n.t("状态栏")
+                : sbBurnIn ? I18n.t("防烧屏应用")
                 : recents ? I18n.t("多任务")
                 : copy ? I18n.t("抄作业")
                 : "FucSuperX";
